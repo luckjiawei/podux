@@ -35,6 +35,8 @@
     <a href="https://github.com/luckjiawei/podux/issues">🐛 Report Bug</a>
     &nbsp;&nbsp;·&nbsp;&nbsp;
     <a href="https://github.com/luckjiawei/podux/issues">✨ Request Feature</a>
+    &nbsp;&nbsp;·&nbsp;&nbsp;
+    <a href="#community"><strong>💬 Community</strong></a>
   </p>
 
   <br />
@@ -64,6 +66,24 @@
 - 2026-03-25: Released v0.1.4
 - 2026-03-26: Released v0.1.5
 - 2026-03-31: Released v0.1.6
+
+## Community
+
+No advertisements allowed!
+
+### Telegram
+
+Join the Telegram group for announcements, tips and general discussion:
+
+👉 [https://t.me/+Tv7AcgbLn21hMDA1](https://t.me/+Tv7AcgbLn21hMDA1)
+
+### WeChat Group
+
+Scan the QR code to join the open source project discussion group.
+
+If the group is full, scan the official account QR code on the right and follow it to get an invitation.
+
+<img src="screenshot/wechat-qr.png" alt="WeChat Group QR Code" width="200"> <img src="screenshot/mp-qr.jpg" alt="Official Account QR Code" width="200">
 
 ## License
 

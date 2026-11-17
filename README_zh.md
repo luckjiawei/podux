@@ -35,6 +35,8 @@
     <a href="https://github.com/luckjiawei/podux/issues">🐛 提交 Bug</a>
     &nbsp;&nbsp;·&nbsp;&nbsp;
     <a href="https://github.com/luckjiawei/podux/issues">✨ 需求建议</a>
+    &nbsp;&nbsp;·&nbsp;&nbsp;
+    <a href="#社区"><strong>💬 交流群</strong></a>
   </p>
 
   <br />
@@ -64,6 +66,24 @@
 - 2026-03-25: 发布 v0.1.4
 - 2026-03-26: 发布 v0.1.5
 - 2026-03-31: 发布 v0.1.6
+
+## 社区
+
+禁止广告!
+
+### Telegram
+
+欢迎加入 Telegram 群，获取项目动态、使用技巧并参与交流：
+
+👉 [https://t.me/+Tv7AcgbLn21hMDA1](https://t.me/+Tv7AcgbLn21hMDA1)
+
+### 微信群
+
+扫描微信二维码加入开源项目交流群。
+
+若群已满，请扫描右侧公众号二维码，关注后获取入群方式。
+
+<img src="screenshot/wechat-qr.png" alt="微信群二维码" width="200"> <img src="screenshot/mp-qr.jpg" alt="公众号二维码" width="200">
 
 ## License
 
