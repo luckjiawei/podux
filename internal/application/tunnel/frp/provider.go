@@ -164,6 +164,8 @@ func (p *Provider) genProxyCfgs(serverId string) ([]v1.ProxyConfigurer, error) {
 		if proxyMap.ProxyType == "http" || proxyMap.ProxyType == "https" {
 			delete(proxyData, "remotePort")
 		}
+		proxyData["type"] = proxyMap.ProxyType
+		delete(proxyData, "proxyType")
 		proxyData["name"] = proxyMap.Name + "-" + proxyMap.Id
 
 		if plugin, ok := proxyData["plugin"].(map[string]interface{}); ok {
