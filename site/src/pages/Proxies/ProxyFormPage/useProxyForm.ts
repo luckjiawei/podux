@@ -130,7 +130,9 @@ export function useProxyForm() {
           serverId: tunnel?.serverId || (record.serverId as string) || "",
           integrationId: tunnel?.integrationId || "",
           name: (record.name as string) || "",
-          type: record.proxyType as ProxyFormData["type"],
+          // Cloudflare proxies are always HTTP(S); a legacy record may still say
+          // tcp, so normalise it in the form. Saving fixes the stored value.
+          type: proxyBackend === "cloudflare" ? "http" : (record.proxyType as ProxyFormData["type"]),
           localIp: (record.localIP as string) || "127.0.0.1",
           localPort: String(record.localPort || ""),
           remotePort: String(record.remotePort || ""),
@@ -176,6 +178,11 @@ export function useProxyForm() {
   const handleChange = (field: keyof ProxyFormData, value: string | boolean | string[]) => {
     setFormData((prev) => {
       const next = { ...prev, [field]: value };
+      if (field === "proxyBackend" && value === "cloudflare") {
+        // The protocol selector is hidden for Cloudflare; keep the stored value
+        // consistent with what the form can actually configure.
+        next.type = "http";
+      }
       if (field === "type" && value !== "tcp" && prev.pluginEnabled && prev.pluginType === "socks5") {
         next.pluginEnabled = false;
       }
@@ -258,7 +265,10 @@ export function useProxyForm() {
         // th_tunnels.type is the source of truth for the backend; this field
         // mirrors it so records stay self-describing and legacy reports work.
         type: isCloudflare ? "cloudflare" : "frp",
-        proxyType: formData.type,
+        // Cloudflare public hostnames are HTTP(S) only. The protocol selector
+        // is hidden for that backend, so pin the value instead of letting the
+        // form's "tcp" default leak into the record.
+        proxyType: isCloudflare ? "http" : formData.type,
         name: formData.name,
         localIP: formData.localIp,
         localPort: formData.localPort,

@@ -97,7 +97,13 @@ func (s *CloudflareService) SyncTunnelForProxy(ctx context.Context, integrationI
 		if localPort == "" {
 			continue
 		}
-		service := fmt.Sprintf("http://%s:%s", localIP, localPort)
+		// A Cloudflare public hostname is HTTP(S); honour an explicit https
+		// proxyType so TLS backends are not silently downgraded to http.
+		scheme := "http"
+		if strings.EqualFold(p.GetString("proxyType"), "https") {
+			scheme = "https"
+		}
+		service := fmt.Sprintf("%s://%s:%s", scheme, localIP, localPort)
 		// Each hostname in customDomains gets its own ingress entry
 		for _, hostname := range domains {
 			if hostname == "" {

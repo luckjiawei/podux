@@ -276,7 +276,15 @@ export function ProxyFormPageView({
                     />
                   </FormItem>
 
-                  {!isCloudflare && (
+                  {isCloudflare ? (
+                    // Cloudflare public hostnames are HTTP(S) only; the form
+                    // pins proxyType=http on save, so the selector is hidden.
+                    <FormItem label={t("proxy.proxyType")}>
+                      <Text size="1" color="gray">
+                        {t("proxy.cloudflareProxyTypeHint")}
+                      </Text>
+                    </FormItem>
+                  ) : (
                     <FormItem label={t("proxy.proxyType")} required>
                       <RadioCardGroup
                         options={proxyTypes}

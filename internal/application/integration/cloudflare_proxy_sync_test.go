@@ -221,3 +221,123 @@ func TestSyncTunnelForProxyPushesRoutesAndDNS(t *testing.T) {
 		t.Fatal("EnsureDNSCNAMEs did not look up a zone")
 	}
 }
+
+// TestSyncTunnelForProxyServiceSchemeFollowsProxyType pins the ingress service
+// scheme to proxyType: an https backend must not be downgraded to http, and a
+// legacy tcp cloudflare row falls back to http.
+func TestSyncTunnelForProxyServiceSchemeFollowsProxyType(t *testing.T) {
+	app := newIntegrationTestApp(t)
+	integrationRecord, tunnel := seedCloudflareProxy(t, app)
+
+	// The seeded proxy becomes the https backend.
+	httpsProxy, err := app.FindFirstRecordByFilter(
+		"fh_proxies", `tunnelId = {:tunnelId}`, map[string]any{"tunnelId": tunnel.Id},
+	)
+	if err != nil {
+		t.Fatalf("find seeded proxy: %v", err)
+	}
+	httpsProxy.Set("proxyType", "https")
+	if err := app.Save(httpsProxy); err != nil {
+		t.Fatalf("set https proxyType: %v", err)
+	}
+
+	// A second proxy keeps the legacy tcp value to prove the http fallback.
+	proxyCollection, err := app.FindCollectionByNameOrId("fh_proxies")
+	if err != nil {
+		t.Fatalf("find fh_proxies: %v", err)
+	}
+	plainProxy := core.NewRecord(proxyCollection)
+	plainProxy.Set("name", "plain.podux.io")
+	plainProxy.Set("proxyType", "tcp")
+	plainProxy.Set("localIP", "127.0.0.1")
+	plainProxy.Set("localPort", "8080")
+	plainProxy.Set("customDomains", []string{"plain.podux.io"})
+	plainProxy.Set("status", "enabled")
+	plainProxy.Set("bootStatus", "offline")
+	plainProxy.Set("tunnelId", tunnel.Id)
+	if err := app.Save(plainProxy); err != nil {
+		t.Fatalf("save second proxy: %v", err)
+	}
+
+	var (
+		mu       sync.Mutex
+		services = map[string]string{}
+	)
+
+	writeEnvelope := func(w http.ResponseWriter, result any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"errors":  []map[string]any{},
+			"result":  result,
+		})
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/accounts/acc-1/cfd_tunnel/tun-1/configurations":
+			var payload struct {
+				Config struct {
+					Ingress []struct {
+						Hostname string `json:"hostname"`
+						Service  string `json:"service"`
+					} `json:"ingress"`
+				} `json:"config"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("decode ingress config: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			for _, entry := range payload.Config.Ingress {
+				if entry.Hostname != "" {
+					services[entry.Hostname] = entry.Service
+				}
+			}
+			writeEnvelope(w, map[string]any{})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/zones":
+			if r.URL.Query().Get("name") == "podux.io" {
+				writeEnvelope(w, []map[string]any{{"id": "zone-1", "name": "podux.io"}})
+				return
+			}
+			writeEnvelope(w, []map[string]any{})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/zones/zone-1/dns_records":
+			writeEnvelope(w, []map[string]any{})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/zones/zone-1/dns_records":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			name, _ := body["name"].(string)
+			writeEnvelope(w, map[string]any{"id": "rec-" + name, "name": name})
+
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.String())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	oldBase := cloudflareAPIBase
+	cloudflareAPIBase = srv.URL
+	defer func() { cloudflareAPIBase = oldBase }()
+
+	service := NewCloudflareService(app)
+	if err := service.SyncTunnelForProxy(context.Background(), integrationRecord.Id); err != nil {
+		t.Fatalf("SyncTunnelForProxy err = %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if got := services["test.podux.io"]; got != "https://127.0.0.1:8080" {
+		t.Fatalf("https proxy service = %q, want https://127.0.0.1:8080", got)
+	}
+	if got := services["plain.podux.io"]; got != "http://127.0.0.1:8080" {
+		t.Fatalf("legacy tcp proxy service = %q, want http://127.0.0.1:8080", got)
+	}
+}

@@ -266,6 +266,7 @@
     "updateProxyDesc": "Update proxy configuration",
     "proxyName": "Proxy Name",
     "proxyType": "Proxy Type",
+    "cloudflareProxyTypeHint": "Cloudflare proxies always use HTTP. Saving normalises this proxy to HTTP.",
     "localIP": "Local IP",
     "localPort": "Local Port",
     "remotePort": "Remote Port",
