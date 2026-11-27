@@ -536,7 +536,11 @@
     "startFailed": "启动隧道失败",
     "startSuccess": "隧道已启动",
     "stopFailed": "停止隧道失败",
-    "stopSuccess": "隧道已停止"
+    "stopSuccess": "隧道已停止",
+    "syncDns": "同步 DNS",
+    "syncDnsSuccess": "DNS 同步完成：新建 {{created}} 条，更新 {{updated}} 条，无需变更 {{noop}} 条",
+    "syncDnsConflicts": "部分域名存在冲突记录（未改动已有记录）",
+    "syncDnsFailed": "同步 DNS 失败"
   },
   "error": {
     "notFound": "页面未找到",

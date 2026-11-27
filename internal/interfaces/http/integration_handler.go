@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"podux/internal/application/integration"
+	"podux/internal/application/tunnel"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -15,11 +16,21 @@ import (
 
 // IntegrationHandler exposes integration-related API routes.
 type IntegrationHandler struct {
-	app core.App
+	app            core.App
+	tunnelProvider tunnel.Provider
+	cloudflare     *integration.CloudflareService
 }
 
-func NewIntegrationHandler(app core.App) *IntegrationHandler {
-	return &IntegrationHandler{app: app}
+func NewIntegrationHandler(
+	app core.App,
+	tunnelProvider tunnel.Provider,
+	cloudflare *integration.CloudflareService,
+) *IntegrationHandler {
+	return &IntegrationHandler{
+		app:            app,
+		tunnelProvider: tunnelProvider,
+		cloudflare:     cloudflare,
+	}
 }
 
 func (h *IntegrationHandler) RegisterHandlers(e *core.ServeEvent) {
@@ -68,7 +79,7 @@ func (h *IntegrationHandler) RegisterHandlers(e *core.ServeEvent) {
 			}
 
 			record.Set("status", "active")
-			record.Set("metadata", map[string]any{"accounts": accounts})
+			record.Set("metadata", integration.WithAccounts(record.Get("metadata"), accounts))
 			if saveErr := h.app.Save(record); saveErr != nil {
 				logger.Error("failed to update status to active", "error", saveErr)
 				return e.JSON(500, map[string]string{"error": "failed to update status"})
@@ -280,19 +291,118 @@ func (h *IntegrationHandler) RegisterHandlers(e *core.ServeEvent) {
 		return e.JSON(200, integrationVO(record))
 	}))
 
+	// POST /api/integrations/sync-dns
+	// Body: { "id": "<record id>" }
+	// Reruns CNAME reconciliation for the integration's enabled proxies.
+	// Conflicts are reported with a 200 so the UI can show them as details.
+	e.Router.POST("/api/integrations/sync-dns", requireAuth(func(e *core.RequestEvent) error {
+		var body struct {
+			ID string `json:"id"`
+		}
+		if err := e.BindBody(&body); err != nil || strings.TrimSpace(body.ID) == "" {
+			return e.JSON(400, map[string]string{"error": "id is required"})
+		}
+
+		record, err := h.app.FindRecordById("fh_integrations", body.ID)
+		if err != nil {
+			return e.JSON(404, map[string]string{"error": "integration not found"})
+		}
+		if record.GetString("integrationsType") != "cloudflare" {
+			return e.JSON(400, map[string]string{"error": "only cloudflare integrations support DNS sync"})
+		}
+
+		result, syncErr := h.cloudflare.ReconcileDNS(e.Request.Context(), body.ID)
+		if syncErr != nil {
+			h.app.Logger().Warn("integration sync-dns failed",
+				"integrationId", body.ID, "conflicts", result.Conflicts, "errors", result.Errors, "error", syncErr)
+			switch {
+			case result.Errors > 0:
+				// Cloudflare API failures are server errors.
+				payload := syncDNSResponse(result)
+				payload["error"] = syncErr.Error()
+				return e.JSON(500, payload)
+			case result.Conflicts == 0:
+				// State problems such as "no tunnel yet" are fixable by the user.
+				return e.JSON(400, map[string]string{"error": syncErr.Error()})
+			}
+			// Conflicts alone are a normal outcome: 200 with the hostnames.
+		}
+
+		return e.JSON(200, syncDNSResponse(result))
+	}))
+
 	// DELETE /api/integrations/{id}
+	// Order matters: stop cloudflared first so it stops pushing ingress, then
+	// remove the CNAMEs this integration created, and only then delete the
+	// record. A failure at any step keeps the record so the operation can be
+	// retried instead of leaving a half-deleted integration.
 	e.Router.DELETE("/api/integrations/{id}", requireAuth(func(e *core.RequestEvent) error {
 		id := e.Request.PathValue("id")
 		record, err := h.app.FindRecordById("fh_integrations", id)
 		if err != nil {
 			return e.JSON(404, map[string]string{"error": "integration not found"})
 		}
-		if err := h.app.Delete(record); err != nil {
-			return e.JSON(500, map[string]string{"error": err.Error()})
+
+		logger := h.app.Logger().With("integrationId", id)
+		isCloudflare := record.GetString("integrationsType") == "cloudflare"
+
+		step := ""
+		err = runIntegrationTeardown(
+			func() error {
+				step = "terminate"
+				if !isCloudflare || h.tunnelProvider == nil {
+					return nil
+				}
+				return h.tunnelProvider.Terminate(id)
+			},
+			func() (int, error) {
+				step = "dns"
+				if !isCloudflare {
+					return 0, nil
+				}
+				return h.cloudflare.DeleteDNSForIntegration(e.Request.Context(), id)
+			},
+			func() error {
+				step = "record"
+				return h.app.Delete(record)
+			},
+		)
+		if err != nil {
+			logger.Error("integration delete failed", "step", step, "error", err)
+			return e.JSON(500, map[string]string{
+				"error": "failed to " + step + ": " + err.Error(),
+				"step":  step,
+			})
 		}
-		h.app.Logger().Info("integration deleted", "integrationId", id)
+
+		logger.Info("integration deleted", "cloudflare", isCloudflare)
 		return e.JSON(200, map[string]string{"message": "integration deleted"})
 	}))
+}
+
+// syncDNSResponse is the JSON body for POST /api/integrations/sync-dns.
+func syncDNSResponse(result integration.DNSResult) map[string]any {
+	return map[string]any{
+		"created":           result.Created,
+		"updated":           result.Updated,
+		"noop":              result.Noop,
+		"conflicts":         result.Conflicts,
+		"errors":            result.Errors,
+		"conflictHostnames": result.ConflictHostnames,
+		"details":           result.ErrorDetails,
+	}
+}
+
+// runIntegrationTeardown runs the teardown steps in a fixed order and stops at
+// the first error, so a failed step never leaves a half-deleted integration.
+func runIntegrationTeardown(stopTunnel func() error, removeDNS func() (int, error), removeRecord func() error) error {
+	if err := stopTunnel(); err != nil {
+		return err
+	}
+	if _, err := removeDNS(); err != nil {
+		return err
+	}
+	return removeRecord()
 }
 
 const maskedCredentialsPrefix = "••••"

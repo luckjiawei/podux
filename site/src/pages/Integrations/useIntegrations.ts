@@ -135,6 +135,7 @@ export function useIntegrations() {
   }, [fetchStatuses]);
 
   const [validatingId, setValidatingId] = useState<string | null>(null);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
 
   const deleteIntegration = async (id: string) => {
     try {
@@ -201,6 +202,47 @@ export function useIntegrations() {
     }
   };
 
+  // Reruns CNAME reconciliation for one Cloudflare integration. Conflicts are a
+  // normal outcome (the foreign record is left untouched), so they are reported
+  // as a warning with the hostnames instead of an error toast.
+  const syncDns = async (id: string) => {
+    try {
+      setSyncingId(id);
+      const res = await apiPost("/api/integrations/sync-dns", { id });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || t("integration.syncDnsFailed"));
+      }
+
+      toast.success(
+        t("integration.syncDnsSuccess", {
+          created: data.created ?? 0,
+          updated: data.updated ?? 0,
+          noop: data.noop ?? 0,
+        })
+      );
+
+      const conflicts: string[] = data.conflictHostnames ?? [];
+      if (conflicts.length > 0) {
+        toast.warning(t("integration.syncDnsConflicts"), {
+          description: conflicts.join(", "),
+        });
+      }
+      const errors: string[] = data.details ?? [];
+      if ((data.errors ?? 0) > 0 && errors.length > 0) {
+        toast.error(t("integration.syncDnsFailed"), {
+          description: errors.join("\n"),
+        });
+      }
+
+      await fetchIntegrations();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("integration.syncDnsFailed"));
+    } finally {
+      setSyncingId(null);
+    }
+  };
+
   return {
     integrations,
     loading,
@@ -208,6 +250,8 @@ export function useIntegrations() {
     deleteIntegration,
     validateIntegration,
     validatingId,
+    syncingId,
+    syncDns,
     running,
     busyId,
     startTunnel,

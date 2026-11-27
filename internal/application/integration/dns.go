@@ -88,6 +88,18 @@ type DNSPlan struct {
 	Existing []DNSRecord // records that occupy the name
 }
 
+// DNSResult summarises one DNS reconcile run.
+type DNSResult struct {
+	Entries           []DNSEntry
+	Created           int
+	Updated           int
+	Noop              int
+	Conflicts         int
+	Errors            int
+	ConflictHostnames []string
+	ErrorDetails      []string
+}
+
 // PlanDNSRecord decides what to do with hostname so that it points at the
 // tunnel: create a missing CNAME, update the proxy/TTL flags of our own CNAME,
 // leave an already-correct CNAME alone, or report a conflict when the name is
@@ -297,19 +309,26 @@ func EnsureDNSCNAMEs(
 	tunnelID string,
 	previous []DNSEntry,
 	logger *slog.Logger,
-) ([]DNSEntry, error) {
+) (DNSResult, error) {
+	result := DNSResult{Entries: make([]DNSEntry, 0, len(hostnames))}
 	if tunnelID == "" {
-		return nil, fmt.Errorf("missing tunnel id")
+		return result, fmt.Errorf("missing tunnel id")
 	}
 	desired := normalizeHostnames(hostnames)
 	target := TunnelCNAMETarget(tunnelID)
 	entries := make([]DNSEntry, 0, len(desired))
 	problems := make([]string, 0)
 
+	addError := func(detail string) {
+		result.Errors++
+		result.ErrorDetails = append(result.ErrorDetails, detail)
+		problems = append(problems, detail)
+	}
+
 	for _, hostname := range desired {
 		zoneID, zoneName, err := findZone(ctx, apiToken, hostname)
 		if err != nil {
-			problems = append(problems, err.Error())
+			addError(err.Error())
 			continue
 		}
 
@@ -319,13 +338,13 @@ func EnsureDNSCNAMEs(
 			nil,
 		)
 		if err != nil {
-			problems = append(problems, fmt.Sprintf("list DNS records for %q: %v", hostname, err))
+			addError(fmt.Sprintf("list DNS records for %q: %v", hostname, err))
 			continue
 		}
 		var existing []DNSRecord
 		if len(raw) > 0 {
 			if err := json.Unmarshal(raw, &existing); err != nil {
-				problems = append(problems, fmt.Sprintf("decode DNS records for %q: %v", hostname, err))
+				addError(fmt.Sprintf("decode DNS records for %q: %v", hostname, err))
 				continue
 			}
 		}
@@ -333,6 +352,7 @@ func EnsureDNSCNAMEs(
 		plan := PlanDNSRecord(hostname, tunnelID, existing)
 		switch plan.Action {
 		case DNSActionNoop:
+			result.Noop++
 			entries = append(entries, DNSEntry{
 				Hostname: hostname, ZoneID: zoneID, ZoneName: zoneName, RecordID: plan.RecordID,
 			})
@@ -344,9 +364,10 @@ func EnsureDNSCNAMEs(
 				hostname, target,
 			)
 			if err != nil {
-				problems = append(problems, fmt.Sprintf("create DNS record for %q: %v", hostname, err))
+				addError(fmt.Sprintf("create DNS record for %q: %v", hostname, err))
 				continue
 			}
+			result.Created++
 			entries = append(entries, DNSEntry{
 				Hostname: hostname, ZoneID: zoneID, ZoneName: zoneName, RecordID: created.ID,
 			})
@@ -358,19 +379,22 @@ func EnsureDNSCNAMEs(
 				hostname, target,
 			)
 			if err != nil {
-				problems = append(problems, fmt.Sprintf("update DNS record for %q: %v", hostname, err))
+				addError(fmt.Sprintf("update DNS record for %q: %v", hostname, err))
 				continue
 			}
 			recordID := updated.ID
 			if recordID == "" {
 				recordID = plan.RecordID
 			}
+			result.Updated++
 			entries = append(entries, DNSEntry{
 				Hostname: hostname, ZoneID: zoneID, ZoneName: zoneName, RecordID: recordID,
 			})
 			logger.Info("cloudflare DNS record updated", "hostname", hostname, "target", target)
 
 		case DNSActionConflict:
+			result.Conflicts++
+			result.ConflictHostnames = append(result.ConflictHostnames, hostname)
 			problems = append(problems, fmt.Sprintf(
 				"hostname %q already has a DNS record that Podux did not create (%s); it was left untouched",
 				hostname, formatExistingRecords(plan.Existing),
@@ -422,10 +446,81 @@ func EnsureDNSCNAMEs(
 		logger.Info("cloudflare DNS record deleted", "hostname", prev.Hostname, "recordId", prev.RecordID)
 	}
 
+	result.Entries = entries
 	if len(problems) > 0 {
-		return entries, fmt.Errorf("%s", strings.Join(problems, "; "))
+		return result, fmt.Errorf("%s", strings.Join(problems, "; "))
 	}
-	return entries, nil
+	return result, nil
+}
+
+// isDNSRecordMissing reports whether Cloudflare rejected the lookup because the
+// record no longer exists (removed outside Podux). Code 81044 is documented as
+// "Record does not exist".
+func isDNSRecordMissing(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "(code 81044)")
+}
+
+// DeleteDNSCNAMEs removes the CNAMEs this integration created, but only while
+// they still point at the given tunnel. Records that now point elsewhere are
+// left alone. It attempts every entry and returns an error when any lookup or
+// delete fails, so the caller can keep the integration record for a retry.
+func DeleteDNSCNAMEs(
+	ctx context.Context,
+	apiToken string,
+	tunnelID string,
+	entries []DNSEntry,
+	logger *slog.Logger,
+) (int, error) {
+	if tunnelID == "" {
+		return 0, fmt.Errorf("missing tunnel id")
+	}
+	if apiToken == "" {
+		return 0, fmt.Errorf("missing api token")
+	}
+
+	deleted := 0
+	problems := make([]string, 0)
+	for _, entry := range entries {
+		if entry.RecordID == "" || entry.ZoneID == "" {
+			continue
+		}
+		path := fmt.Sprintf("/zones/%s/dns_records/%s",
+			url.PathEscape(entry.ZoneID), url.PathEscape(entry.RecordID))
+
+		raw, err := cfRequest(ctx, apiToken, http.MethodGet, path, nil)
+		if err != nil {
+			if isDNSRecordMissing(err) {
+				// Already removed outside Podux: nothing left to clean up.
+				logger.Info("cloudflare DNS delete: record already gone", "hostname", entry.Hostname)
+				continue
+			}
+			problems = append(problems, fmt.Sprintf("look up DNS record %q: %v", entry.Hostname, err))
+			continue
+		}
+		var record DNSRecord
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &record); err != nil {
+				problems = append(problems, fmt.Sprintf("decode DNS record %q: %v", entry.Hostname, err))
+				continue
+			}
+		}
+		if !DNSRecordDeletable(record, nil, tunnelID) {
+			logger.Info("cloudflare DNS delete: record no longer points at this tunnel, kept",
+				"hostname", entry.Hostname, "recordId", entry.RecordID)
+			continue
+		}
+		if _, err := cfRequest(ctx, apiToken, http.MethodDelete, path, nil); err != nil {
+			problems = append(problems, fmt.Sprintf("delete DNS record %q: %v", entry.Hostname, err))
+			continue
+		}
+		deleted++
+		logger.Info("cloudflare DNS record deleted", "hostname", entry.Hostname, "recordId", entry.RecordID)
+	}
+
+	if len(problems) > 0 {
+		return deleted, fmt.Errorf("%s", strings.Join(problems, "; "))
+	}
+	return deleted, nil
 }
 
 func writeCNAMERecord(ctx context.Context, apiToken, method, path, hostname, target string) (DNSRecord, error) {

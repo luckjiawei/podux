@@ -34,20 +34,35 @@ func registerIntegrationHooks(app core.App) {
 				return
 			}
 
+			status := ""
+			var accounts []integration.CloudflareAccount
 			switch intType {
 			case "cloudflare":
-				accounts, validateErr := integration.ValidateCloudflare(ctx, credentials, logger)
+				validated, validateErr := integration.ValidateCloudflare(ctx, credentials, logger)
 				if validateErr != nil {
-					record.Set("status", "invalid")
+					status = "invalid"
 					logger.Warn("auto-validate: cloudflare validation failed", "error", validateErr)
 				} else {
-					record.Set("status", "active")
-					record.Set("metadata", map[string]any{"accounts": accounts})
+					status = "active"
+					accounts = validated
 					logger.Info("auto-validate: cloudflare validation passed", "accountCount", len(accounts))
 				}
 			default:
 				logger.Debug("auto-validate: skipping unsupported type", "type", intType)
 				return
+			}
+
+			// Re-fetch before saving: validation takes seconds, and a stale
+			// record would overwrite metadata written in the meantime (DNS
+			// entries, tunnel info).
+			record, err = app.FindRecordById("fh_integrations", id)
+			if err != nil {
+				logger.Error("auto-validate: record disappeared before save", "error", err)
+				return
+			}
+			record.Set("status", status)
+			if accounts != nil {
+				record.Set("metadata", integration.WithAccounts(record.Get("metadata"), accounts))
 			}
 
 			if saveErr := app.Save(record); saveErr != nil {

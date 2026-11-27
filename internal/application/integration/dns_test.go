@@ -267,7 +267,7 @@ func TestEnsureDNSCNAMEsAgainstStub(t *testing.T) {
 	cloudflareAPIBase = srv.URL
 	defer func() { cloudflareAPIBase = oldBase }()
 
-	entries, err := EnsureDNSCNAMEs(
+	result, err := EnsureDNSCNAMEs(
 		context.Background(),
 		"fake-token",
 		[]string{"a.b.example.com", "taken.example.com"},
@@ -276,8 +276,14 @@ func TestEnsureDNSCNAMEsAgainstStub(t *testing.T) {
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 
-	if len(entries) != 1 || entries[0].Hostname != "a.b.example.com" || entries[0].RecordID != "rec-new" {
-		t.Fatalf("entries = %#v, want the created a.b.example.com record", entries)
+	if len(result.Entries) != 1 || result.Entries[0].Hostname != "a.b.example.com" || result.Entries[0].RecordID != "rec-new" {
+		t.Fatalf("entries = %#v, want the created a.b.example.com record", result.Entries)
+	}
+	if result.Created != 1 || result.Conflicts != 1 || result.Errors != 0 || result.Noop != 0 || result.Updated != 0 {
+		t.Fatalf("counts = %#v, want created 1 / conflicts 1", result)
+	}
+	if len(result.ConflictHostnames) != 1 || result.ConflictHostnames[0] != "taken.example.com" {
+		t.Fatalf("conflict hostnames = %#v", result.ConflictHostnames)
 	}
 	if createdBody["name"] != "a.b.example.com" || createdBody["content"] != target {
 		t.Fatalf("created record = %#v", createdBody)
@@ -293,5 +299,198 @@ func TestEnsureDNSCNAMEsAgainstStub(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "taken.example.com") || !strings.Contains(err.Error(), "left untouched") {
 		t.Fatalf("error = %v, want a readable conflict for taken.example.com", err)
+	}
+}
+
+// TestEnsureDNSCNAMEsCounts covers the counters returned to the sync-dns UI:
+// every hostname must land in exactly one of created/updated/noop/conflicts.
+func TestEnsureDNSCNAMEsCounts(t *testing.T) {
+	const tunnelID = "tunnel-counts"
+	target := TunnelCNAMETarget(tunnelID)
+
+	writeEnvelope := func(w http.ResponseWriter, result any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"errors":  []any{},
+			"result":  result,
+		})
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/zones":
+			if r.URL.Query().Get("name") == "example.com" {
+				writeEnvelope(w, []map[string]any{{"id": "zone1", "name": "example.com"}})
+				return
+			}
+			writeEnvelope(w, []map[string]any{})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/zones/zone1/dns_records":
+			switch r.URL.Query().Get("name") {
+			case "noop.example.com":
+				writeEnvelope(w, []map[string]any{{
+					"id": "n1", "type": "CNAME", "name": "noop.example.com",
+					"content": target, "proxied": true, "ttl": 1,
+				}})
+			case "update.example.com":
+				writeEnvelope(w, []map[string]any{{
+					"id": "u1", "type": "CNAME", "name": "update.example.com",
+					"content": target, "proxied": false, "ttl": 300,
+				}})
+			case "conflict.example.com":
+				writeEnvelope(w, []map[string]any{{
+					"id": "c1", "type": "A", "name": "conflict.example.com",
+					"content": "203.0.113.20",
+				}})
+			default:
+				writeEnvelope(w, []map[string]any{})
+			}
+
+		case r.Method == http.MethodPost && r.URL.Path == "/zones/zone1/dns_records":
+			writeEnvelope(w, map[string]any{"id": "created-1", "type": "CNAME"})
+
+		case r.Method == http.MethodPut && r.URL.Path == "/zones/zone1/dns_records/u1":
+			writeEnvelope(w, map[string]any{"id": "u1", "type": "CNAME"})
+
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.String())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	oldBase := cloudflareAPIBase
+	cloudflareAPIBase = srv.URL
+	defer func() { cloudflareAPIBase = oldBase }()
+
+	result, err := EnsureDNSCNAMEs(
+		context.Background(),
+		"fake-token",
+		[]string{"create.example.com", "noop.example.com", "update.example.com", "conflict.example.com"},
+		tunnelID,
+		nil,
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+
+	if result.Created != 1 || result.Updated != 1 || result.Noop != 1 || result.Conflicts != 1 || result.Errors != 0 {
+		t.Fatalf("counts = created %d / updated %d / noop %d / conflicts %d / errors %d, want 1/1/1/1/0",
+			result.Created, result.Updated, result.Noop, result.Conflicts, result.Errors)
+	}
+	if len(result.ConflictHostnames) != 1 || result.ConflictHostnames[0] != "conflict.example.com" {
+		t.Fatalf("conflict hostnames = %#v", result.ConflictHostnames)
+	}
+	if len(result.Entries) != 3 {
+		t.Fatalf("entries = %#v, want the three managed hostnames", result.Entries)
+	}
+	if err == nil || !strings.Contains(err.Error(), "conflict.example.com") {
+		t.Fatalf("err = %v, want the conflict to be reported", err)
+	}
+}
+
+// TestDeleteDNSCNAMEsAgainstStub covers the delete path: only CNAMEs still
+// pointing at this tunnel are removed, and lookup failures are reported.
+func TestDeleteDNSCNAMEsAgainstStub(t *testing.T) {
+	const tunnelID = "tunnel-delete"
+	target := TunnelCNAMETarget(tunnelID)
+
+	deletedPaths := make([]string, 0)
+
+	writeEnvelope := func(w http.ResponseWriter, result any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"errors":  []any{},
+			"result":  result,
+		})
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/zones/zone1/dns_records/ours":
+			writeEnvelope(w, map[string]any{
+				"id": "ours", "type": "CNAME", "name": "ours.example.com",
+				"content": target, "proxied": true, "ttl": 1,
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/zones/zone1/dns_records/ours":
+			deletedPaths = append(deletedPaths, r.URL.Path)
+			writeEnvelope(w, map[string]any{"id": "ours"})
+		case r.Method == http.MethodGet && r.URL.Path == "/zones/zone1/dns_records/foreign":
+			writeEnvelope(w, map[string]any{
+				"id": "foreign", "type": "CNAME", "name": "foreign.example.com",
+				"content": "other-tunnel.cfargotunnel.com", "proxied": true, "ttl": 1,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/zones/zone1/dns_records/missing":
+			// Removed outside Podux: treated as already cleaned up.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": false,
+				"errors":  []map[string]any{{"code": 81044, "message": "Record does not exist."}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/zones/zone1/dns_records/broken":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": false,
+				"errors":  []map[string]any{{"code": 10000, "message": "Internal error."}},
+			})
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.String())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	oldBase := cloudflareAPIBase
+	cloudflareAPIBase = srv.URL
+	defer func() { cloudflareAPIBase = oldBase }()
+
+	deleted, err := DeleteDNSCNAMEs(
+		context.Background(),
+		"fake-token",
+		tunnelID,
+		[]DNSEntry{
+			{Hostname: "ours.example.com", ZoneID: "zone1", RecordID: "ours"},
+			{Hostname: "foreign.example.com", ZoneID: "zone1", RecordID: "foreign"},
+			{Hostname: "missing.example.com", ZoneID: "zone1", RecordID: "missing"},
+			{Hostname: "broken.example.com", ZoneID: "zone1", RecordID: "broken"},
+		},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+
+	if deleted != 1 {
+		t.Fatalf("deleted = %d, want 1", deleted)
+	}
+	if len(deletedPaths) != 1 || deletedPaths[0] != "/zones/zone1/dns_records/ours" {
+		t.Fatalf("deleted paths = %#v, want only the record pointing at this tunnel", deletedPaths)
+	}
+	if err == nil || !strings.Contains(err.Error(), "broken.example.com") {
+		t.Fatalf("err = %v, want the failed lookup to be reported", err)
+	}
+	if strings.Contains(err.Error(), "missing.example.com") {
+		t.Fatalf("err = %v, a record removed outside Podux must not abort the cleanup", err)
+	}
+}
+
+// TestWithAccountsKeepsDNSEntries guards the metadata contract: validating an
+// integration must not wipe the tunnel/DNS entries that delete and sync rely on.
+func TestWithAccountsKeepsDNSEntries(t *testing.T) {
+	raw := map[string]any{
+		"tunnel": map[string]any{"id": "tun-1", "name": "podux"},
+		"dns":    []any{map[string]any{"hostname": "app.example.com", "recordId": "r1"}},
+	}
+
+	meta := WithAccounts(raw, []CloudflareAccount{{ID: "acc1", Name: "Test"}})
+
+	if _, ok := meta["tunnel"]; !ok {
+		t.Fatalf("tunnel entry was dropped: %#v", meta)
+	}
+	if dns, ok := meta["dns"].([]any); !ok || len(dns) != 1 {
+		t.Fatalf("dns entries were dropped: %#v", meta["dns"])
+	}
+	accounts, ok := meta["accounts"].([]CloudflareAccount)
+	if !ok || len(accounts) != 1 || accounts[0].ID != "acc1" {
+		t.Fatalf("accounts = %#v", meta["accounts"])
 	}
 }

@@ -29,6 +29,8 @@ interface IntegrationsViewProps {
   deleteIntegration: (id: string) => void;
   validateIntegration: (id: string) => void;
   validatingId: string | null;
+  syncingId: string | null;
+  syncDns: (id: string) => void;
   running: Record<string, boolean>;
   busyId: string | null;
   startTunnel: (id: string) => void;
@@ -57,6 +59,8 @@ export function IntegrationsView({
   deleteIntegration,
   validateIntegration,
   validatingId,
+  syncingId,
+  syncDns,
   running,
   busyId,
   startTunnel,
@@ -395,6 +399,22 @@ export function IntegrationsView({
                                     >
                                       <Icon icon="lucide:file-text" width="14" height="14" />
                                       {t("integration.logs")}
+                                    </Button>
+                                    <Button
+                                      size="1"
+                                      variant="soft"
+                                      className="cursor-pointer"
+                                      aria-label={t("integration.syncDns")}
+                                      title={t("integration.syncDns")}
+                                      disabled={syncingId === integration.id}
+                                      onClick={() => syncDns(integration.id)}
+                                    >
+                                      <Icon
+                                        icon={syncingId === integration.id ? "lucide:loader" : "lucide:refresh-cw"}
+                                        width="14"
+                                        height="14"
+                                        className={syncingId === integration.id ? "animate-spin" : ""}
+                                      />
                                     </Button>
                                   </>
                                 )}

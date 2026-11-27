@@ -536,7 +536,11 @@
     "startFailed": "Failed to start tunnel",
     "startSuccess": "Tunnel started",
     "stopFailed": "Failed to stop tunnel",
-    "stopSuccess": "Tunnel stopped"
+    "stopSuccess": "Tunnel stopped",
+    "syncDns": "Sync DNS",
+    "syncDnsSuccess": "DNS synced: {{created}} created, {{updated}} updated, {{noop}} unchanged",
+    "syncDnsConflicts": "Some hostnames have conflicting DNS records (left untouched)",
+    "syncDnsFailed": "Failed to sync DNS"
   },
   "error": {
     "notFound": "Page Not Found",

@@ -63,7 +63,7 @@ func main() {
 
 	// HTTP Handlers
 	//githubHandler := httphandler.NewGithubHandler(app, githubService)
-	integrationHandler := httphandler.NewIntegrationHandler(app)
+	integrationHandler := httphandler.NewIntegrationHandler(app, cloudflareProvider, cloudflareService)
 	frpcHandler := httphandler.NewTunnelHandler(app, frpcService, "/api/frpc")
 	cloudflareHandler := httphandler.NewTunnelHandler(app, cloudflareProvider, "/api/cloudflare")
 	versionHandler := httphandler.NewVersionHandler(app, versionService)
