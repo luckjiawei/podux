@@ -144,12 +144,12 @@ func (h *IntegrationHandler) RegisterHandlers(e *core.ServeEvent) {
 			return e.JSON(500, map[string]string{"error": "failed to list integrations"})
 		}
 
-		var countExprs []dbx.Expression
+		var total int64
+		countQuery := h.app.DB().Select("COUNT(*)").From("fh_integrations")
 		if search != "" {
-			countExprs = append(countExprs, dbx.NewExp("name ~ {:s}", dbx.Params{"s": search}))
+			countQuery = countQuery.Where(dbx.NewExp("name LIKE {:s}", dbx.Params{"s": "%" + search + "%"}))
 		}
-		total, err := h.app.CountRecords("fh_integrations", countExprs...)
-		if err != nil {
+		if err := countQuery.Row(&total); err != nil {
 			return e.JSON(500, map[string]string{"error": "failed to count integrations"})
 		}
 

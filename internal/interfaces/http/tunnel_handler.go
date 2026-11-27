@@ -36,7 +36,8 @@ func (h *TunnelHandler) RegisterHandlers(e *core.ServeEvent) {
 		return e.JSON(200, map[string]any{"id": id, "running": h.provider.IsRunning(id)})
 	}))
 
-	e.Router.POST(h.prefix+"/launch", requireAuth(func(e *core.RequestEvent) error {		var body struct {
+	e.Router.POST(h.prefix+"/launch", requireAuth(func(e *core.RequestEvent) error {
+		var body struct {
 			ID string `json:"id"`
 		}
 		if err := e.BindBody(&body); err != nil {
