@@ -1,30 +1,77 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import pb from "../../lib/pocketbase";
-import { apiPost } from "../../lib/api";
+import { useTranslation } from "react-i18next";
+import { apiDelete, apiGet, apiPost } from "../../lib/api";
 import { toast } from "sonner";
 
 export interface Integration {
   id: string;
   name: string;
   integrationsType: "cloudflare";
-  metadata: Record<string, string>;
+  metadata: Record<string, unknown>;
   credentials: string;
   status: "active" | "invalid" | "expired";
   created: string;
   updated: string;
 }
 
+interface IntegrationListResponse {
+  page: number;
+  perPage: number;
+  totalItems: number;
+  totalPages: number;
+  items: Integration[];
+}
+
+async function readError(res: Response, fallback: string): Promise<string> {
+  try {
+    const data = await res.json();
+    if (data?.error) return String(data.error);
+  } catch {
+    // ignore non-JSON bodies
+  }
+  return fallback;
+}
+
 export function useIntegrations() {
+  const { t } = useTranslation();
   const [integrations, setIntegrations] = useState<Integration[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const initializedRef = useRef(false);
+  const integrationsRef = useRef<Integration[]>([]);
 
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const PER_PAGE = 10;
 
   const [search, setSearch] = useState("");
+
+  // Runtime state comes from the backend (/api/cloudflare/status), never guessed
+  // from the last action.
+  const [running, setRunning] = useState<Record<string, boolean>>({});
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [logsId, setLogsId] = useState<string | null>(null);
+
+  const fetchStatuses = useCallback(async (items: Integration[]) => {
+    const cloudflareItems = items.filter((item) => item.integrationsType === "cloudflare");
+    if (cloudflareItems.length === 0) {
+      setRunning({});
+      return;
+    }
+    const results = await Promise.all(
+      cloudflareItems.map(async (item) => {
+        try {
+          const res = await apiGet(`/api/cloudflare/status?id=${item.id}`);
+          if (!res.ok) return [item.id, false] as const;
+          const data = await res.json();
+          return [item.id, !!data.running] as const;
+        } catch {
+          return [item.id, false] as const;
+        }
+      })
+    );
+    setRunning(Object.fromEntries(results));
+  }, []);
 
   const fetchIntegrations = useCallback(
     async (isRefresh = false) => {
@@ -35,28 +82,34 @@ export function useIntegrations() {
           setRefreshing(true);
         }
 
-        let filter = "";
+        const params = new URLSearchParams({
+          page: String(page),
+          perPage: String(PER_PAGE),
+        });
         if (search) {
-          filter = `name ~ "${search}"`;
+          params.set("search", search);
         }
 
-        const result = await pb.collection("fh_integrations").getList(page, PER_PAGE, {
-          filter,
-          sort: "-created",
-        });
+        const res = await apiGet(`/api/integrations?${params.toString()}`);
+        if (!res.ok) {
+          throw new Error(await readError(res, t("integration.fetchFailed")));
+        }
+        const result = (await res.json()) as IntegrationListResponse;
 
-        setIntegrations(result.items as unknown as Integration[]);
+        setIntegrations(result.items);
+        integrationsRef.current = result.items;
         setTotalPages(result.totalPages);
         initializedRef.current = true;
+        void fetchStatuses(result.items);
       } catch (err) {
         if ((err as any)?.isAbort) return;
-        toast.error(err instanceof Error ? err.message : "Failed to fetch integrations");
+        toast.error(err instanceof Error ? err.message : t("integration.fetchFailed"));
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [page, search]
+    [page, search, t, fetchStatuses]
   );
 
   useEffect(() => {
@@ -73,15 +126,26 @@ export function useIntegrations() {
     return () => clearTimeout(timer);
   }, [fetchIntegrations]);
 
+  // Keep the runtime badges fresh while the page is open.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      void fetchStatuses(integrationsRef.current);
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [fetchStatuses]);
+
   const [validatingId, setValidatingId] = useState<string | null>(null);
 
   const deleteIntegration = async (id: string) => {
     try {
-      await pb.collection("fh_integrations").delete(id);
+      const res = await apiDelete(`/api/integrations/${id}`);
+      if (!res.ok) {
+        throw new Error(await readError(res, t("integration.deleteFailed")));
+      }
       await fetchIntegrations();
-      toast.success("Integration deleted successfully");
+      toast.success(t("integration.deleteSuccess"));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to delete integration");
+      toast.error(err instanceof Error ? err.message : t("integration.deleteFailed"));
     }
   };
 
@@ -89,17 +153,51 @@ export function useIntegrations() {
     try {
       setValidatingId(id);
       const res = await apiPost("/api/integrations/validate", { id });
-      const data = await res.json();
       if (!res.ok) {
-        toast.error(data.error || "Validation failed");
+        const data = await res.json();
+        toast.error(data.error || t("integration.validationFailed"));
       } else {
-        toast.success("Validation successful");
+        toast.success(t("integration.validationSuccessful"));
       }
       await fetchIntegrations();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Validation failed");
+      toast.error(err instanceof Error ? err.message : t("integration.validationFailed"));
     } finally {
       setValidatingId(null);
+    }
+  };
+
+  const startTunnel = async (id: string) => {
+    try {
+      setBusyId(id);
+      const res = await apiPost("/api/cloudflare/launch", { id });
+      if (!res.ok) {
+        throw new Error(await readError(res, t("integration.startFailed")));
+      }
+      toast.success(t("integration.startSuccess"));
+      await fetchStatuses(integrationsRef.current);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("integration.startFailed"));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const stopTunnel = async (id: string) => {
+    try {
+      setBusyId(id);
+      const res = await apiPost("/api/cloudflare/terminate", { id });
+      if (!res.ok) {
+        throw new Error(await readError(res, t("integration.stopFailed")));
+      }
+      toast.success(t("integration.stopSuccess"));
+      // The process exits asynchronously; give it a moment before re-reading.
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      await fetchStatuses(integrationsRef.current);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("integration.stopFailed"));
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -110,6 +208,13 @@ export function useIntegrations() {
     deleteIntegration,
     validateIntegration,
     validatingId,
+    running,
+    busyId,
+    startTunnel,
+    stopTunnel,
+    logsId,
+    openLogs: (id: string) => setLogsId(id),
+    closeLogs: () => setLogsId(null),
     page,
     setPage,
     totalPages,

@@ -147,15 +147,22 @@ export function IntegrationFormPageView({
 
               <FormItem
                 label={t("integration.apiToken")}
-                required
+                required={!isEditing}
                 error={errors.credentials}
               >
                 <TextField.Root
                   type="password"
-                  placeholder={t("integration.apiTokenPlaceholder")}
+                  placeholder={
+                    isEditing
+                      ? t("integration.apiTokenKeepPlaceholder")
+                      : t("integration.apiTokenPlaceholder")
+                  }
                   value={formData.credentials}
                   onChange={(e) => onChange("credentials", e.target.value)}
                 />
+                <Text size="1" color="gray">
+                  {t("integration.apiTokenHint")}
+                </Text>
               </FormItem>
             </Flex>
 

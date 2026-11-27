@@ -103,11 +103,10 @@ export function useProxyForm() {
     const fetchIntegrations = async () => {
       try {
         setLoadingIntegrations(true);
-        const result = await pb.collection("fh_integrations").getFullList<IntegrationOption>({
-          sort: "name",
-          fields: "id,name,integrationsType,status",
-        });
-        setIntegrations(result);
+        const res = await apiGet("/api/integrations/options");
+        if (!res.ok) throw new Error("Failed to fetch integrations");
+        const list: IntegrationOption[] = await res.json();
+        setIntegrations(list);
       } catch (err) {
         console.error("Failed to fetch integrations:", err);
       } finally {

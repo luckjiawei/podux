@@ -19,6 +19,7 @@ import type { Integration } from "./useIntegrations";
 import { PageHeader } from "../../components/PageHeader";
 import { Loading } from "../../components/Loading";
 import { StatCard } from "../../components/StatCard";
+import { IntegrationLogsDialog } from "./IntegrationLogsDialog";
 import { useTranslation } from "react-i18next";
 
 interface IntegrationsViewProps {
@@ -28,6 +29,13 @@ interface IntegrationsViewProps {
   deleteIntegration: (id: string) => void;
   validateIntegration: (id: string) => void;
   validatingId: string | null;
+  running: Record<string, boolean>;
+  busyId: string | null;
+  startTunnel: (id: string) => void;
+  stopTunnel: (id: string) => void;
+  logsId: string | null;
+  openLogs: (id: string) => void;
+  closeLogs: () => void;
   search: string;
   setSearch: (value: string) => void;
   refreshIntegrations: () => void;
@@ -49,6 +57,13 @@ export function IntegrationsView({
   deleteIntegration,
   validateIntegration,
   validatingId,
+  running,
+  busyId,
+  startTunnel,
+  stopTunnel,
+  logsId,
+  openLogs,
+  closeLogs,
   search,
   setSearch,
   refreshIntegrations,
@@ -263,6 +278,7 @@ export function IntegrationsView({
                           <Table.ColumnHeaderCell>{t("common.name")}</Table.ColumnHeaderCell>
                           <Table.ColumnHeaderCell>{t("common.type")}</Table.ColumnHeaderCell>
                           <Table.ColumnHeaderCell>{t("common.status")}</Table.ColumnHeaderCell>
+                          <Table.ColumnHeaderCell>{t("integration.runtime")}</Table.ColumnHeaderCell>
                           <Table.ColumnHeaderCell>{t("common.created")}</Table.ColumnHeaderCell>
                           <Table.ColumnHeaderCell>{t("common.actions")}</Table.ColumnHeaderCell>
                         </Table.Row>
@@ -297,12 +313,91 @@ export function IntegrationsView({
                               </Badge>
                             </Table.Cell>
                             <Table.Cell>
+                              {integration.integrationsType === "cloudflare" ? (
+                                <Badge
+                                  radius="full"
+                                  color={running[integration.id] ? "green" : "gray"}
+                                >
+                                  <span
+                                    className={`status-dot ${
+                                      running[integration.id]
+                                        ? "status-dot-green"
+                                        : "status-dot-red"
+                                    }`}
+                                  />
+                                  {running[integration.id]
+                                    ? t("integration.running")
+                                    : t("integration.stopped")}
+                                </Badge>
+                              ) : (
+                                <Text size="2" color="gray">
+                                  —
+                                </Text>
+                              )}
+                            </Table.Cell>
+                            <Table.Cell>
                               <Text size="2" color="gray">
                                 {new Date(integration.created).toLocaleDateString()}
                               </Text>
                             </Table.Cell>
                             <Table.Cell>
                               <Flex gap="2">
+                                {integration.integrationsType === "cloudflare" && (
+                                  <>
+                                    {running[integration.id] ? (
+                                      <Button
+                                        size="1"
+                                        variant="soft"
+                                        color="orange"
+                                        className="cursor-pointer"
+                                        disabled={busyId === integration.id}
+                                        onClick={() => stopTunnel(integration.id)}
+                                      >
+                                        <Icon
+                                          icon={
+                                            busyId === integration.id
+                                              ? "lucide:loader"
+                                              : "lucide:square"
+                                          }
+                                          width="14"
+                                          height="14"
+                                          className={busyId === integration.id ? "animate-spin" : ""}
+                                        />
+                                        {t("integration.stop")}
+                                      </Button>
+                                    ) : (
+                                      <Button
+                                        size="1"
+                                        variant="soft"
+                                        color="green"
+                                        className="cursor-pointer"
+                                        disabled={busyId === integration.id}
+                                        onClick={() => startTunnel(integration.id)}
+                                      >
+                                        <Icon
+                                          icon={
+                                            busyId === integration.id
+                                              ? "lucide:loader"
+                                              : "lucide:play"
+                                          }
+                                          width="14"
+                                          height="14"
+                                          className={busyId === integration.id ? "animate-spin" : ""}
+                                        />
+                                        {t("integration.start")}
+                                      </Button>
+                                    )}
+                                    <Button
+                                      size="1"
+                                      variant="soft"
+                                      className="cursor-pointer"
+                                      onClick={() => openLogs(integration.id)}
+                                    >
+                                      <Icon icon="lucide:file-text" width="14" height="14" />
+                                      {t("integration.logs")}
+                                    </Button>
+                                  </>
+                                )}
                                 <Button
                                   size="1"
                                   variant="soft"
@@ -448,6 +543,13 @@ export function IntegrationsView({
           </Flex>
         </AlertDialog.Content>
       </AlertDialog.Root>
+
+      <IntegrationLogsDialog
+        integrationId={logsId}
+        integrationName={integrations.find((item) => item.id === logsId)?.name}
+        open={!!logsId}
+        onClose={closeLogs}
+      />
     </>
   );
 }

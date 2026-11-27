@@ -24,6 +24,7 @@ func NewCloudflareService(app core.App) *CloudflareService {
 type IntegrationMeta struct {
 	Accounts []CloudflareAccount `json:"accounts"`
 	Tunnel   *TunnelInfo         `json:"tunnel,omitempty"`
+	DNS      []DNSEntry          `json:"dns,omitempty"`
 }
 
 // SyncTunnelForProxy is called after a cloudflare proxy is created, updated, or
@@ -65,13 +66,7 @@ func (s *CloudflareService) SyncTunnelForProxy(ctx context.Context, integrationI
 	// Persist tunnel info back if it was just created
 	if meta.Tunnel == nil || meta.Tunnel.ID == "" {
 		meta.Tunnel = tunnel
-		metaBytes, _ := json.Marshal(meta)
-		var metaMap map[string]any
-		_ = json.Unmarshal(metaBytes, &metaMap)
-		record.Set("metadata", metaMap)
-		if saveErr := s.app.Save(record); saveErr != nil {
-			logger.Error("failed to persist tunnel metadata", "error", saveErr)
-		}
+		s.saveMetadata(record, &meta, logger)
 	}
 
 	// 4. Collect all enabled cloudflare proxies for this integration
@@ -112,5 +107,44 @@ func (s *CloudflareService) SyncTunnelForProxy(ctx context.Context, integrationI
 	}
 
 	// 6. Push ingress config to Cloudflare
-	return SyncIngress(ctx, apiToken, accountID, tunnel.ID, routes, logger)
+	if err := SyncIngress(ctx, apiToken, accountID, tunnel.ID, routes, logger); err != nil {
+		return err
+	}
+
+	// 7. Ensure a proxied CNAME exists for every public hostname, and drop
+	//     records whose hostname disappeared. Ingress alone does not route
+	//     traffic: without DNS the hostname never reaches the tunnel.
+	hostnames := make([]string, 0, len(routes))
+	for _, route := range routes {
+		hostnames = append(hostnames, route.Hostname)
+	}
+
+	entries, dnsErr := EnsureDNSCNAMEs(ctx, apiToken, hostnames, tunnel.ID, meta.DNS, logger)
+	entries = MergeDNSEntries(entries, meta.DNS, hostnames)
+	meta.DNS = entries
+	if saveErr := s.saveMetadata(record, &meta, logger); saveErr != nil {
+		logger.Error("failed to persist DNS metadata", "error", saveErr)
+	}
+	if dnsErr != nil {
+		return fmt.Errorf("sync dns: %w", dnsErr)
+	}
+	return nil
+}
+
+// saveMetadata stores meta back into the record's metadata field.
+func (s *CloudflareService) saveMetadata(record *core.Record, meta *IntegrationMeta, logger *slog.Logger) error {
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return fmt.Errorf("encode metadata: %w", err)
+	}
+	var metaMap map[string]any
+	if err := json.Unmarshal(raw, &metaMap); err != nil {
+		return fmt.Errorf("decode metadata: %w", err)
+	}
+	record.Set("metadata", metaMap)
+	if err := s.app.Save(record); err != nil {
+		logger.Error("failed to persist integration metadata", "error", err)
+		return fmt.Errorf("save integration metadata: %w", err)
+	}
+	return nil
 }

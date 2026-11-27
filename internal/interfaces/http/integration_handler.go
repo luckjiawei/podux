@@ -1,10 +1,15 @@
 package httphandler
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
+	"strings"
 
 	"podux/internal/application/integration"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -117,4 +122,239 @@ func (h *IntegrationHandler) RegisterHandlers(e *core.ServeEvent) {
 		h.app.Logger().Info("Auto-created Cloudflare tunnel", "tunnelId", record.Id, "integrationId", body.IntegrationID)
 		return e.JSON(200, map[string]string{"tunnelId": record.Id})
 	}))
+
+	// GET /api/integrations
+	// Lists integrations for the authenticated user. Credentials are masked and
+	// the tunnel token is stripped so no secret leaves the server.
+	e.Router.GET("/api/integrations", requireAuth(func(e *core.RequestEvent) error {
+		page, perPage := integrationPagination(e)
+		search := strings.TrimSpace(e.Request.URL.Query().Get("search"))
+
+		filter := ""
+		var params dbx.Params
+		if search != "" {
+			filter = "name ~ {:s}"
+			params = dbx.Params{"s": search}
+		}
+
+		records, err := h.app.FindRecordsByFilter(
+			"fh_integrations", filter, "-created", perPage, (page-1)*perPage, params,
+		)
+		if err != nil {
+			return e.JSON(500, map[string]string{"error": "failed to list integrations"})
+		}
+
+		var countExprs []dbx.Expression
+		if search != "" {
+			countExprs = append(countExprs, dbx.NewExp("name ~ {:s}", dbx.Params{"s": search}))
+		}
+		total, err := h.app.CountRecords("fh_integrations", countExprs...)
+		if err != nil {
+			return e.JSON(500, map[string]string{"error": "failed to count integrations"})
+		}
+
+		items := make([]map[string]any, 0, len(records))
+		for _, record := range records {
+			items = append(items, integrationVO(record))
+		}
+
+		return e.JSON(200, map[string]any{
+			"page":       page,
+			"perPage":    perPage,
+			"totalItems": total,
+			"totalPages": int(math.Ceil(float64(total) / float64(perPage))),
+			"items":      items,
+		})
+	}))
+
+	// GET /api/integrations/options
+	// Minimal list for selectors; contains no secret fields.
+	e.Router.GET("/api/integrations/options", requireAuth(func(e *core.RequestEvent) error {
+		records, err := h.app.FindRecordsByFilter("fh_integrations", "", "name", 500, 0)
+		if err != nil {
+			return e.JSON(500, map[string]string{"error": "failed to list integrations"})
+		}
+		items := make([]map[string]any, 0, len(records))
+		for _, record := range records {
+			items = append(items, map[string]any{
+				"id":               record.Id,
+				"name":             record.GetString("name"),
+				"integrationsType": record.GetString("integrationsType"),
+				"status":           record.GetString("status"),
+			})
+		}
+		return e.JSON(200, items)
+	}))
+
+	// GET /api/integrations/{id}
+	e.Router.GET("/api/integrations/{id}", requireAuth(func(e *core.RequestEvent) error {
+		id := e.Request.PathValue("id")
+		record, err := h.app.FindRecordById("fh_integrations", id)
+		if err != nil {
+			return e.JSON(404, map[string]string{"error": "integration not found"})
+		}
+		return e.JSON(200, integrationVO(record))
+	}))
+
+	// POST /api/integrations
+	e.Router.POST("/api/integrations", requireAuth(func(e *core.RequestEvent) error {
+		var body struct {
+			Name             string `json:"name"`
+			IntegrationsType string `json:"integrationsType"`
+			Credentials      string `json:"credentials"`
+		}
+		if err := e.BindBody(&body); err != nil {
+			return e.JSON(400, map[string]string{"error": "invalid request body"})
+		}
+
+		name := strings.TrimSpace(body.Name)
+		credentials := strings.TrimSpace(body.Credentials)
+		intType := strings.TrimSpace(body.IntegrationsType)
+		if intType == "" {
+			intType = "cloudflare"
+		}
+		if name == "" {
+			return e.JSON(400, map[string]string{"error": "name is required"})
+		}
+		if credentials == "" {
+			return e.JSON(400, map[string]string{"error": "credentials are required"})
+		}
+		if intType != "cloudflare" {
+			return e.JSON(400, map[string]string{"error": "unsupported integration type: " + intType})
+		}
+
+		collection, err := h.app.FindCollectionByNameOrId("fh_integrations")
+		if err != nil {
+			return e.JSON(500, map[string]string{"error": "fh_integrations collection not found"})
+		}
+		record := core.NewRecord(collection)
+		record.Set("name", name)
+		record.Set("integrationsType", intType)
+		record.Set("credentials", credentials)
+		record.Set("status", "active")
+		if err := h.app.Save(record); err != nil {
+			return e.JSON(400, map[string]string{"error": err.Error()})
+		}
+
+		h.app.Logger().Info("integration created", "integrationId", record.Id, "name", name, "type", intType)
+		return e.JSON(200, integrationVO(record))
+	}))
+
+	// PATCH /api/integrations/{id}
+	// Omitted fields stay unchanged. A blank or masked credentials value keeps
+	// the stored token, so the edit form never has to handle the real secret.
+	e.Router.PATCH("/api/integrations/{id}", requireAuth(func(e *core.RequestEvent) error {
+		id := e.Request.PathValue("id")
+		record, err := h.app.FindRecordById("fh_integrations", id)
+		if err != nil {
+			return e.JSON(404, map[string]string{"error": "integration not found"})
+		}
+
+		var body struct {
+			Name        *string `json:"name"`
+			Credentials *string `json:"credentials"`
+		}
+		if err := e.BindBody(&body); err != nil {
+			return e.JSON(400, map[string]string{"error": "invalid request body"})
+		}
+
+		if body.Name != nil {
+			name := strings.TrimSpace(*body.Name)
+			if name == "" {
+				return e.JSON(400, map[string]string{"error": "name is required"})
+			}
+			record.Set("name", name)
+		}
+		if body.Credentials != nil {
+			credentials := strings.TrimSpace(*body.Credentials)
+			if credentials != "" && !isMaskedCredential(credentials) {
+				record.Set("credentials", credentials)
+				// A new token must be validated again before tunnels are trusted.
+				record.Set("status", "active")
+			}
+		}
+
+		if err := h.app.Save(record); err != nil {
+			return e.JSON(400, map[string]string{"error": err.Error()})
+		}
+		return e.JSON(200, integrationVO(record))
+	}))
+
+	// DELETE /api/integrations/{id}
+	e.Router.DELETE("/api/integrations/{id}", requireAuth(func(e *core.RequestEvent) error {
+		id := e.Request.PathValue("id")
+		record, err := h.app.FindRecordById("fh_integrations", id)
+		if err != nil {
+			return e.JSON(404, map[string]string{"error": "integration not found"})
+		}
+		if err := h.app.Delete(record); err != nil {
+			return e.JSON(500, map[string]string{"error": err.Error()})
+		}
+		h.app.Logger().Info("integration deleted", "integrationId", id)
+		return e.JSON(200, map[string]string{"message": "integration deleted"})
+	}))
+}
+
+const maskedCredentialsPrefix = "••••"
+
+// maskCredential returns a display-safe token: only the last four characters.
+func maskCredential(value string) string {
+	if value == "" {
+		return ""
+	}
+	if len(value) <= 4 {
+		return maskedCredentialsPrefix
+	}
+	return maskedCredentialsPrefix + value[len(value)-4:]
+}
+
+// isMaskedCredential reports whether the client sent back the masked value
+// instead of a real token (the edit form round-trips it).
+func isMaskedCredential(value string) bool {
+	return strings.HasPrefix(strings.TrimSpace(value), maskedCredentialsPrefix)
+}
+
+// sanitizeMetadata copies metadata into a map and removes the tunnel token.
+func sanitizeMetadata(raw any) map[string]any {
+	out := make(map[string]any)
+	if raw == nil {
+		return out
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return out
+	}
+	if err := json.Unmarshal(encoded, &out); err != nil {
+		return make(map[string]any)
+	}
+	if tunnel, ok := out["tunnel"].(map[string]any); ok {
+		delete(tunnel, "token")
+	}
+	return out
+}
+
+// integrationVO is the only shape the HTTP API exposes for an integration.
+func integrationVO(record *core.Record) map[string]any {
+	return map[string]any{
+		"id":               record.Id,
+		"name":             record.GetString("name"),
+		"integrationsType": record.GetString("integrationsType"),
+		"status":           record.GetString("status"),
+		"credentials":      maskCredential(record.GetString("credentials")),
+		"metadata":         sanitizeMetadata(record.Get("metadata")),
+		"created":          record.GetString("created"),
+		"updated":          record.GetString("updated"),
+	}
+}
+
+func integrationPagination(e *core.RequestEvent) (page, perPage int) {
+	page, _ = strconv.Atoi(e.Request.URL.Query().Get("page"))
+	if page < 1 {
+		page = 1
+	}
+	perPage, _ = strconv.Atoi(e.Request.URL.Query().Get("perPage"))
+	if perPage < 1 || perPage > 200 {
+		perPage = 10
+	}
+	return page, perPage
 }

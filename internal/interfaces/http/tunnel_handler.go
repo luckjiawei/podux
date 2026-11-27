@@ -23,8 +23,20 @@ func NewTunnelHandler(app core.App, provider tunnel.Provider, prefix string) *Tu
 }
 
 func (h *TunnelHandler) RegisterHandlers(e *core.ServeEvent) {
-	e.Router.POST(h.prefix+"/launch", requireAuth(func(e *core.RequestEvent) error {
-		var body struct {
+	// GET /status?id=<entity id> reports whether the tunnel process is running.
+	// The UI uses it instead of guessing from the last known state.
+	e.Router.GET(h.prefix+"/status", requireAuth(func(e *core.RequestEvent) error {
+		id := e.Request.URL.Query().Get("id")
+		if id == "" {
+			return e.JSON(400, map[string]string{"error": "id is required"})
+		}
+		if !validID.MatchString(id) {
+			return e.JSON(400, map[string]string{"error": "invalid id format"})
+		}
+		return e.JSON(200, map[string]any{"id": id, "running": h.provider.IsRunning(id)})
+	}))
+
+	e.Router.POST(h.prefix+"/launch", requireAuth(func(e *core.RequestEvent) error {		var body struct {
 			ID string `json:"id"`
 		}
 		if err := e.BindBody(&body); err != nil {
