@@ -508,6 +508,8 @@
     "status_active": "已激活",
     "status_invalid": "无效",
     "status_expired": "已过期",
+    "status_deleting": "删除中",
+    "status_cleanup_failed": "清理失败",
     "saving": "保存中...",
     "saveChanges": "保存更改",
     "validate": "验证",
@@ -525,7 +527,7 @@
     "apiTokenHint": "令牌所需权限：Zone:Read + DNS:Edit，Podux 需要据此为你的域名创建 CNAME 记录。",
     "required": "必填",
     "fetchFailed": "获取集成列表失败",
-    "deleteSuccess": "集成已删除",
+    "deleteSuccess": "删除已开始，隧道清理在后台继续",
     "deleteFailed": "删除集成失败",
     "validationFailed": "验证失败",
     "validationSuccessful": "验证成功",
@@ -540,7 +542,11 @@
     "syncDns": "同步 DNS",
     "syncDnsSuccess": "DNS 同步完成：新建 {{created}} 条，更新 {{updated}} 条，无需变更 {{noop}} 条",
     "syncDnsConflicts": "部分域名存在冲突记录（未改动已有记录）",
-    "syncDnsFailed": "同步 DNS 失败"
+    "syncDnsFailed": "同步 DNS 失败",
+    "cleanupInProgress": "清理中",
+    "retryCleanup": "清理残留隧道",
+    "retryCleanupSuccess": "残留隧道已清理，集成已删除",
+    "retryCleanupFailed": "清理残留隧道失败"
   },
   "error": {
     "notFound": "页面未找到",

@@ -144,3 +144,50 @@ func TestDeleteTunnelWithRetry(t *testing.T) {
 		}
 	})
 }
+
+// TestMaskTokenFormat locks the log redaction format: at most eight characters
+// and never the token prefix.
+func TestMaskTokenFormat(t *testing.T) {
+	cases := []struct {
+		name  string
+		token string
+		want  string
+	}{
+		{"empty", "", "••••"},
+		{"short", "abc", "••••"},
+		{"four", "abcd", "••••"},
+		{"five", "abcde", "••••bcde"},
+		{"normal", "abcdefghijklmnop82cc", "••••82cc"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := maskToken(tc.token)
+			if got != tc.want {
+				t.Fatalf("maskToken(%q) = %q, want %q", tc.token, got, tc.want)
+			}
+			if len([]rune(got)) > 8 {
+				t.Fatalf("maskToken(%q) = %q, longer than 8 characters", tc.token, got)
+			}
+			if len(tc.token) > 4 && strings.Contains(got, tc.token[:4]) {
+				t.Fatalf("maskToken(%q) = %q leaks the token prefix", tc.token, got)
+			}
+		})
+	}
+}
+
+// TestDeleteTunnelWithRetryTreatsMissingTunnelAsDone keeps a retried cleanup
+// idempotent: a tunnel that is already gone must not fail the cleanup.
+func TestDeleteTunnelWithRetryTreatsMissingTunnelAsDone(t *testing.T) {
+	var calls int32
+	err := deleteTunnelWithRetry(context.Background(), "tun1", quietLogger(), 5, time.Millisecond, func() error {
+		atomic.AddInt32(&calls, 1)
+		return errors.New("cloudflare: tunnel not found (code 1003)")
+	})
+	if err != nil {
+		t.Fatalf("err = %v, want nil for an already deleted tunnel", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("calls = %d, want 1", got)
+	}
+}

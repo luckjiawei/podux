@@ -1,12 +1,14 @@
 package httphandler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"podux/internal/application/integration"
 	"podux/internal/application/tunnel"
@@ -15,11 +17,18 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
+// integrationCleanupTimeout bounds the post-response tunnel cleanup. The tunnel
+// delete retries for about three minutes, so allow a little slack.
+var integrationCleanupTimeout = 4 * time.Minute
+
 // IntegrationHandler exposes integration-related API routes.
 type IntegrationHandler struct {
 	app            core.App
 	tunnelProvider tunnel.Provider
 	cloudflare     *integration.CloudflareService
+	// deleteTunnel removes the Cloudflare tunnel of an integration. It is a
+	// field so tests can drive the cleanup state machine without the API.
+	deleteTunnel func(ctx context.Context, integrationID string) error
 }
 
 func NewIntegrationHandler(
@@ -27,11 +36,15 @@ func NewIntegrationHandler(
 	tunnelProvider tunnel.Provider,
 	cloudflare *integration.CloudflareService,
 ) *IntegrationHandler {
-	return &IntegrationHandler{
+	handler := &IntegrationHandler{
 		app:            app,
 		tunnelProvider: tunnelProvider,
 		cloudflare:     cloudflare,
 	}
+	if cloudflare != nil {
+		handler.deleteTunnel = cloudflare.DeleteTunnelForIntegration
+	}
+	return handler
 }
 
 func (h *IntegrationHandler) RegisterHandlers(e *core.ServeEvent) {
@@ -53,6 +66,13 @@ func (h *IntegrationHandler) RegisterHandlers(e *core.ServeEvent) {
 		record, err := h.app.FindRecordById("fh_integrations", body.ID)
 		if err != nil {
 			return e.JSON(404, map[string]string{"error": "integration not found"})
+		}
+		// A record that is being deleted must not be validated back to active.
+		if status := record.GetString("status"); status == integration.StatusDeleting || status == integration.StatusCleanupFailed {
+			return e.JSON(409, map[string]string{
+				"error":  fmt.Sprintf("integration is not active (status %q)", status),
+				"status": status,
+			})
 		}
 
 		intType := record.GetString("integrationsType")
@@ -311,6 +331,14 @@ func (h *IntegrationHandler) RegisterHandlers(e *core.ServeEvent) {
 		if record.GetString("integrationsType") != "cloudflare" {
 			return e.JSON(400, map[string]string{"error": "only cloudflare integrations support DNS sync"})
 		}
+		// A record that is being torn down must not be reconciled: the CNAMEs
+		// were just removed on purpose.
+		if status := record.GetString("status"); !integration.IsActiveStatus(status) {
+			return e.JSON(409, map[string]string{
+				"error":  fmt.Sprintf("integration is not active (status %q)", status),
+				"status": status,
+			})
+		}
 
 		result, syncErr := h.cloudflare.ReconcileDNS(e.Request.Context(), body.ID)
 		if syncErr != nil {
@@ -333,10 +361,13 @@ func (h *IntegrationHandler) RegisterHandlers(e *core.ServeEvent) {
 	}))
 
 	// DELETE /api/integrations/{id}
-	// Order matters: stop cloudflared first so it stops pushing ingress, then
-	// remove the CNAMEs this integration created, and only then delete the
-	// record. A failure at any step keeps the record so the operation can be
-	// retried instead of leaving a half-deleted integration.
+	// The request only does the fast, synchronous part: stop cloudflared and
+	// remove the CNAMEs this integration created. Then the record is marked
+	// "deleting" and the response returns, while the Cloudflare tunnel removal
+	// (which needs up to ~3 minutes of retries) runs in the background. The
+	// record is kept until that cleanup succeeds because it holds the token.
+	// A failure in the synchronous part returns 500 with the failed step and
+	// leaves the record untouched.
 	e.Router.DELETE("/api/integrations/{id}", requireAuth(func(e *core.RequestEvent) error {
 		id := e.Request.PathValue("id")
 		record, err := h.app.FindRecordById("fh_integrations", id)
@@ -346,6 +377,15 @@ func (h *IntegrationHandler) RegisterHandlers(e *core.ServeEvent) {
 
 		logger := h.app.Logger().With("integrationId", id)
 		isCloudflare := record.GetString("integrationsType") == "cloudflare"
+
+		// A record whose teardown already started must go through
+		// retry-cleanup instead of a second DELETE.
+		if status := record.GetString("status"); status == integration.StatusDeleting || status == integration.StatusCleanupFailed {
+			return e.JSON(409, map[string]string{
+				"error":  fmt.Sprintf("integration is being deleted (status %q); use retry-cleanup", status),
+				"status": status,
+			})
+		}
 
 		step := ""
 		err = runIntegrationTeardown(
@@ -365,15 +405,17 @@ func (h *IntegrationHandler) RegisterHandlers(e *core.ServeEvent) {
 				return h.cloudflare.DeleteDNSForIntegration(e.Request.Context(), id)
 			},
 			func() error {
-				step = "tunnel"
+				step = "status"
 				if !isCloudflare {
 					return nil
 				}
-				return h.cloudflare.DeleteTunnelForIntegration(e.Request.Context(), id)
-			},
-			func() error {
-				step = "record"
-				return h.app.Delete(record)
+				// Re-fetch so a concurrent metadata write is not overwritten.
+				current, findErr := h.app.FindRecordById("fh_integrations", id)
+				if findErr != nil {
+					return findErr
+				}
+				current.Set("status", integration.StatusDeleting)
+				return h.app.Save(current)
 			},
 		)
 		if err != nil {
@@ -384,8 +426,35 @@ func (h *IntegrationHandler) RegisterHandlers(e *core.ServeEvent) {
 			})
 		}
 
-		logger.Info("integration deleted", "cloudflare", isCloudflare)
-		return e.JSON(200, map[string]string{"message": "integration deleted"})
+		if !isCloudflare {
+			step = "record"
+			if err := h.app.Delete(record); err != nil {
+				logger.Error("integration delete failed", "step", step, "error", err)
+				return e.JSON(500, map[string]string{
+					"error": "failed to " + step + ": " + err.Error(),
+					"step":  step,
+				})
+			}
+			logger.Info("integration deleted")
+			return e.JSON(200, map[string]string{"message": "integration deleted"})
+		}
+
+		h.runCleanupInBackground(id, logger)
+		logger.Info("integration deletion started, tunnel cleanup runs in the background")
+		return e.JSON(200, map[string]string{
+			"message": "integration deletion started",
+			"status":  integration.StatusDeleting,
+		})
+	}))
+
+	// POST /api/integrations/{id}/retry-cleanup
+	// Retries the background cleanup of a record whose tunnel removal failed.
+	// Only a "cleanup_failed" record is accepted (409 otherwise, 404 when the
+	// record is gone). The cleanup runs synchronously so a 200 means the record
+	// is really deleted; normally the tunnel is already free by then.
+	e.Router.POST("/api/integrations/{id}/retry-cleanup", requireAuth(func(e *core.RequestEvent) error {
+		code, body := h.retryCleanup(e.Request.PathValue("id"))
+		return e.JSON(code, body)
 	}))
 }
 
@@ -402,18 +471,16 @@ func syncDNSResponse(result integration.DNSResult) map[string]any {
 	}
 }
 
-// runIntegrationTeardown runs the teardown steps in a fixed order: stop the
-// tunnel process, remove the DNS records, delete the Cloudflare tunnel, and
-// finally delete the integration record. A failure in the first two steps
-// aborts so the record is kept for a retry, while a tunnel deletion failure is
-// only logged: the tunnel may still hold connections for a minute and must not
-// block removing the integration.
+// runIntegrationTeardown runs the synchronous part of a delete in a fixed
+// order: stop the tunnel process, remove the DNS records, then mark the record
+// as deleting. A failure in any step aborts so the record is kept untouched for
+// a retry. The Cloudflare tunnel and the local records are removed later, in
+// runIntegrationCleanup.
 func runIntegrationTeardown(
 	logger *slog.Logger,
 	stopTunnel func() error,
 	removeDNS func() (int, error),
-	removeTunnel func() error,
-	removeRecord func() error,
+	markDeleting func() error,
 ) error {
 	if err := stopTunnel(); err != nil {
 		return err
@@ -421,11 +488,170 @@ func runIntegrationTeardown(
 	if _, err := removeDNS(); err != nil {
 		return err
 	}
-	if err := removeTunnel(); err != nil && logger != nil {
-		logger.Error("integration delete: cloudflare tunnel cleanup failed",
-			"step", "tunnel", "error", err)
+	return markDeleting()
+}
+
+// runIntegrationCleanup runs the post-response cleanup in a fixed order: remove
+// the Cloudflare tunnel, drop the tunnel reference from metadata so a retry is
+// idempotent, delete the th_tunnels rows, and finally delete the integration
+// record. It returns the failed step so the caller can log and persist it.
+func runIntegrationCleanup(
+	removeTunnel func() error,
+	forgetTunnel func() error,
+	removeTunnelRows func() error,
+	removeRecord func() error,
+) (string, error) {
+	if err := removeTunnel(); err != nil {
+		return "tunnel", err
 	}
-	return removeRecord()
+	if err := forgetTunnel(); err != nil {
+		return "record", err
+	}
+	if err := removeTunnelRows(); err != nil {
+		return "record", err
+	}
+	if err := removeRecord(); err != nil {
+		return "record", err
+	}
+	return "", nil
+}
+
+// runCleanupInBackground starts the tunnel/record cleanup without blocking the
+// HTTP response. A failure leaves the record in place with status
+// cleanup_failed so the user can retry it from the UI.
+func (h *IntegrationHandler) runCleanupInBackground(id string, logger *slog.Logger) {
+	go func() {
+		if step, err := h.cleanupIntegration(id, logger); err != nil {
+			logger.Error("integration cleanup failed", "step", step, "error", err)
+			h.setIntegrationStatus(id, integration.StatusCleanupFailed, logger)
+		}
+	}()
+}
+
+// cleanupIntegration removes the Cloudflare tunnel and the local records of an
+// integration. It returns the failed step, if any.
+func (h *IntegrationHandler) cleanupIntegration(id string, logger *slog.Logger) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), integrationCleanupTimeout)
+	defer cancel()
+
+	if _, err := h.app.FindRecordById("fh_integrations", id); err != nil {
+		// Already gone: nothing left to clean.
+		return "", nil
+	}
+
+	deleteTunnel := h.deleteTunnel
+	if deleteTunnel == nil {
+		deleteTunnel = func(context.Context, string) error { return nil }
+	}
+
+	step, err := runIntegrationCleanup(
+		func() error { return deleteTunnel(ctx, id) },
+		func() error { return h.forgetTunnelMetadata(id) },
+		func() error { return h.deleteTunnelRows(id) },
+		func() error {
+			record, findErr := h.app.FindRecordById("fh_integrations", id)
+			if findErr != nil {
+				return nil
+			}
+			return h.app.Delete(record)
+		},
+	)
+	if err != nil {
+		return step, err
+	}
+	logger.Info("integration cleanup finished")
+	return "", nil
+}
+
+// forgetTunnelMetadata drops the tunnel reference from the record metadata.
+// Once the tunnel is deleted, a retried cleanup must not call Cloudflare for it
+// again, so the reference is cleared before the record itself is removed.
+func (h *IntegrationHandler) forgetTunnelMetadata(id string) error {
+	record, err := h.app.FindRecordById("fh_integrations", id)
+	if err != nil {
+		return nil
+	}
+	meta := sanitizeMetadata(record.Get("metadata"))
+	if _, ok := meta["tunnel"]; !ok {
+		return nil
+	}
+	delete(meta, "tunnel")
+	record.Set("metadata", meta)
+	return h.app.Save(record)
+}
+
+// deleteTunnelRows removes the th_tunnels rows that reference the integration.
+// The relation has no cascade, so they would stay as orphans otherwise.
+func (h *IntegrationHandler) deleteTunnelRows(id string) error {
+	rows, err := h.app.FindRecordsByFilter(
+		"th_tunnels",
+		`type = "cloudflare" && integrationId = {:integrationId}`,
+		"", 0, 0,
+		map[string]any{"integrationId": id},
+	)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if err := h.app.Delete(row); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// setIntegrationStatus updates the record status, ignoring a record that
+// disappeared in the meantime.
+func (h *IntegrationHandler) setIntegrationStatus(id, status string, logger *slog.Logger) {
+	record, err := h.app.FindRecordById("fh_integrations", id)
+	if err != nil {
+		return
+	}
+	record.Set("status", status)
+	if saveErr := h.app.Save(record); saveErr != nil && logger != nil {
+		logger.Error("failed to update integration status", "status", status, "error", saveErr)
+	}
+}
+
+// retryCleanup is the logic behind POST /api/integrations/{id}/retry-cleanup.
+// It only accepts a record in cleanup_failed state and returns the HTTP code
+// and body for the handler.
+func (h *IntegrationHandler) retryCleanup(id string) (int, map[string]any) {
+	logger := h.app.Logger().With("integrationId", id, "source", "retry-cleanup")
+
+	record, err := h.app.FindRecordById("fh_integrations", id)
+	if err != nil {
+		return 404, map[string]any{"error": "integration not found"}
+	}
+
+	status := record.GetString("status")
+	if status != integration.StatusCleanupFailed {
+		return 409, map[string]any{
+			"error":  fmt.Sprintf("integration is %q; only cleanup_failed records can retry tunnel cleanup", status),
+			"status": status,
+		}
+	}
+
+	record.Set("status", integration.StatusDeleting)
+	if err := h.app.Save(record); err != nil {
+		return 500, map[string]any{
+			"error": "failed to update status: " + err.Error(),
+			"step":  "status",
+		}
+	}
+
+	logger.Info("integration tunnel cleanup retry requested")
+	if step, cleanupErr := h.cleanupIntegration(id, logger); cleanupErr != nil {
+		logger.Error("integration cleanup retry failed", "step", step, "error", cleanupErr)
+		h.setIntegrationStatus(id, integration.StatusCleanupFailed, logger)
+		return 500, map[string]any{
+			"error": "failed to " + step + ": " + cleanupErr.Error(),
+			"step":  step,
+		}
+	}
+
+	logger.Info("integration cleanup retry succeeded")
+	return 200, map[string]any{"message": "integration deleted"}
 }
 
 const maskedCredentialsPrefix = "••••"

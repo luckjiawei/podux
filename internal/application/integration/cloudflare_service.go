@@ -40,6 +40,9 @@ func (s *CloudflareService) SyncTunnelForProxy(ctx context.Context, integrationI
 	if err != nil {
 		return fmt.Errorf("find integration: %w", err)
 	}
+	if status := record.GetString("status"); !IsActiveStatus(status) {
+		return fmt.Errorf("integration %s is not active (status %q)", integrationID, status)
+	}
 
 	apiToken := record.GetString("credentials")
 	if apiToken == "" {
@@ -234,6 +237,9 @@ func (s *CloudflareService) ReconcileDNS(ctx context.Context, integrationID stri
 	if err != nil {
 		return DNSResult{}, fmt.Errorf("find integration: %w", err)
 	}
+	if status := record.GetString("status"); !IsActiveStatus(status) {
+		return DNSResult{}, fmt.Errorf("integration %s is not active (status %q)", integrationID, status)
+	}
 
 	apiToken := record.GetString("credentials")
 	if apiToken == "" {
@@ -357,11 +363,13 @@ func WithAccounts(raw any, accounts []CloudflareAccount) map[string]any {
 
 // Tunnel deletion retry policy. Cloudflare keeps reporting "active
 // connections" for roughly a minute after cloudflared exits, so the delete is
-// retried a few times with a delay. Both values are variables so tests can
-// shrink the delay.
+// retried with a delay. The full window is 12 × 15s = 3 minutes, which also
+// covers Cloudflare's observed ~60s release time with margin. The delete runs
+// in the background, so the delay never blocks an HTTP response. Both values
+// are variables so tests can shrink the delay.
 var (
-	tunnelDeleteMaxAttempts = 5
-	tunnelDeleteRetryDelay  = 12 * time.Second
+	tunnelDeleteMaxAttempts = 12
+	tunnelDeleteRetryDelay  = 15 * time.Second
 )
 
 // isTunnelDeleteRetryable reports whether the error means the tunnel still has
@@ -373,6 +381,18 @@ func isTunnelDeleteRetryable(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "active connections") || strings.Contains(msg, "active connection")
+}
+
+// isTunnelGone reports whether the error means the tunnel is already absent.
+// A retried cleanup must treat that as success instead of failing forever.
+func isTunnelGone(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not found") ||
+		strings.Contains(msg, "does not exist") ||
+		strings.Contains(msg, "status 404")
 }
 
 // deleteTunnelWithRetry retries the "active connections" case with a delay and
@@ -398,6 +418,11 @@ func deleteTunnelWithRetry(
 			return nil
 		}
 		lastErr = err
+
+		if isTunnelGone(err) {
+			logger.Info("cloudflare tunnel already gone", "tunnelId", tunnelID, "attempt", attempt)
+			return nil
+		}
 
 		if !isTunnelDeleteRetryable(err) {
 			logger.Warn("cloudflare tunnel delete failed without retry",

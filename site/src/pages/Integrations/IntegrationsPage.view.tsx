@@ -31,6 +31,8 @@ interface IntegrationsViewProps {
   validatingId: string | null;
   syncingId: string | null;
   syncDns: (id: string) => void;
+  retryingId: string | null;
+  retryCleanup: (id: string) => void;
   running: Record<string, boolean>;
   busyId: string | null;
   startTunnel: (id: string) => void;
@@ -50,7 +52,15 @@ const STATUS_COLOR: Record<string, "green" | "red" | "orange" | "gray"> = {
   active: "green",
   invalid: "red",
   expired: "orange",
+  deleting: "gray",
+  cleanup_failed: "red",
 };
+
+function statusDotClass(status: string): string {
+  if (status === "active") return "status-dot-green";
+  if (status === "deleting") return "status-dot-gray";
+  return "status-dot-red";
+}
 
 export function IntegrationsView({
   integrations,
@@ -61,6 +71,8 @@ export function IntegrationsView({
   validatingId,
   syncingId,
   syncDns,
+  retryingId,
+  retryCleanup,
   running,
   busyId,
   startTunnel,
@@ -126,7 +138,9 @@ export function IntegrationsView({
                 </span>
               }
               color="green"
-              icon={<Icon icon="lucide:check-circle" width="32" height="32" color="var(--green-11)" />}
+              icon={
+                <Icon icon="lucide:check-circle" width="32" height="32" color="var(--green-11)" />
+              }
             />
           </motion.div>
           <motion.div
@@ -282,7 +296,9 @@ export function IntegrationsView({
                           <Table.ColumnHeaderCell>{t("common.name")}</Table.ColumnHeaderCell>
                           <Table.ColumnHeaderCell>{t("common.type")}</Table.ColumnHeaderCell>
                           <Table.ColumnHeaderCell>{t("common.status")}</Table.ColumnHeaderCell>
-                          <Table.ColumnHeaderCell>{t("integration.runtime")}</Table.ColumnHeaderCell>
+                          <Table.ColumnHeaderCell>
+                            {t("integration.runtime")}
+                          </Table.ColumnHeaderCell>
                           <Table.ColumnHeaderCell>{t("common.created")}</Table.ColumnHeaderCell>
                           <Table.ColumnHeaderCell>{t("common.actions")}</Table.ColumnHeaderCell>
                         </Table.Row>
@@ -295,7 +311,12 @@ export function IntegrationsView({
                             </Table.Cell>
                             <Table.Cell>
                               <Flex align="center" gap="1">
-                                <Icon icon="simple-icons:cloudflare" width="16" height="16" color="var(--orange-11)" />
+                                <Icon
+                                  icon="simple-icons:cloudflare"
+                                  width="16"
+                                  height="16"
+                                  color="var(--orange-11)"
+                                />
                                 <Badge variant="surface" color="orange">
                                   {integration.integrationsType}
                                 </Badge>
@@ -307,11 +328,7 @@ export function IntegrationsView({
                                 color={STATUS_COLOR[integration.status] ?? "gray"}
                               >
                                 <span
-                                  className={`status-dot ${
-                                    integration.status === "active"
-                                      ? "status-dot-green"
-                                      : "status-dot-red"
-                                  }`}
+                                  className={`status-dot ${statusDotClass(integration.status)}`}
                                 />
                                 {t(`integration.status_${integration.status}`)}
                               </Badge>
@@ -346,113 +363,162 @@ export function IntegrationsView({
                             </Table.Cell>
                             <Table.Cell>
                               <Flex gap="2">
-                                {integration.integrationsType === "cloudflare" && (
+                                {integration.status === "deleting" ? (
+                                  <Text size="1" color="gray">
+                                    {t("integration.cleanupInProgress")}
+                                  </Text>
+                                ) : integration.status === "cleanup_failed" ? (
+                                  <Button
+                                    size="1"
+                                    variant="soft"
+                                    color="orange"
+                                    className="cursor-pointer"
+                                    disabled={retryingId === integration.id}
+                                    onClick={() => retryCleanup(integration.id)}
+                                  >
+                                    <Icon
+                                      icon={
+                                        retryingId === integration.id
+                                          ? "lucide:loader"
+                                          : "lucide:trash-2"
+                                      }
+                                      width="14"
+                                      height="14"
+                                      className={
+                                        retryingId === integration.id ? "animate-spin" : ""
+                                      }
+                                    />
+                                    {t("integration.retryCleanup")}
+                                  </Button>
+                                ) : (
                                   <>
-                                    {running[integration.id] ? (
-                                      <Button
-                                        size="1"
-                                        variant="soft"
-                                        color="orange"
-                                        className="cursor-pointer"
-                                        disabled={busyId === integration.id}
-                                        onClick={() => stopTunnel(integration.id)}
-                                      >
-                                        <Icon
-                                          icon={
-                                            busyId === integration.id
-                                              ? "lucide:loader"
-                                              : "lucide:square"
-                                          }
-                                          width="14"
-                                          height="14"
-                                          className={busyId === integration.id ? "animate-spin" : ""}
-                                        />
-                                        {t("integration.stop")}
-                                      </Button>
-                                    ) : (
-                                      <Button
-                                        size="1"
-                                        variant="soft"
-                                        color="green"
-                                        className="cursor-pointer"
-                                        disabled={busyId === integration.id}
-                                        onClick={() => startTunnel(integration.id)}
-                                      >
-                                        <Icon
-                                          icon={
-                                            busyId === integration.id
-                                              ? "lucide:loader"
-                                              : "lucide:play"
-                                          }
-                                          width="14"
-                                          height="14"
-                                          className={busyId === integration.id ? "animate-spin" : ""}
-                                        />
-                                        {t("integration.start")}
-                                      </Button>
+                                    {integration.integrationsType === "cloudflare" && (
+                                      <>
+                                        {running[integration.id] ? (
+                                          <Button
+                                            size="1"
+                                            variant="soft"
+                                            color="orange"
+                                            className="cursor-pointer"
+                                            disabled={busyId === integration.id}
+                                            onClick={() => stopTunnel(integration.id)}
+                                          >
+                                            <Icon
+                                              icon={
+                                                busyId === integration.id
+                                                  ? "lucide:loader"
+                                                  : "lucide:square"
+                                              }
+                                              width="14"
+                                              height="14"
+                                              className={
+                                                busyId === integration.id ? "animate-spin" : ""
+                                              }
+                                            />
+                                            {t("integration.stop")}
+                                          </Button>
+                                        ) : (
+                                          <Button
+                                            size="1"
+                                            variant="soft"
+                                            color="green"
+                                            className="cursor-pointer"
+                                            disabled={busyId === integration.id}
+                                            onClick={() => startTunnel(integration.id)}
+                                          >
+                                            <Icon
+                                              icon={
+                                                busyId === integration.id
+                                                  ? "lucide:loader"
+                                                  : "lucide:play"
+                                              }
+                                              width="14"
+                                              height="14"
+                                              className={
+                                                busyId === integration.id ? "animate-spin" : ""
+                                              }
+                                            />
+                                            {t("integration.start")}
+                                          </Button>
+                                        )}
+                                        <Button
+                                          size="1"
+                                          variant="soft"
+                                          className="cursor-pointer"
+                                          onClick={() => openLogs(integration.id)}
+                                        >
+                                          <Icon icon="lucide:file-text" width="14" height="14" />
+                                          {t("integration.logs")}
+                                        </Button>
+                                        <Button
+                                          size="1"
+                                          variant="soft"
+                                          className="cursor-pointer"
+                                          aria-label={t("integration.syncDns")}
+                                          title={t("integration.syncDns")}
+                                          disabled={syncingId === integration.id}
+                                          onClick={() => syncDns(integration.id)}
+                                        >
+                                          <Icon
+                                            icon={
+                                              syncingId === integration.id
+                                                ? "lucide:loader"
+                                                : "lucide:refresh-cw"
+                                            }
+                                            width="14"
+                                            height="14"
+                                            className={
+                                              syncingId === integration.id ? "animate-spin" : ""
+                                            }
+                                          />
+                                        </Button>
+                                      </>
                                     )}
                                     <Button
                                       size="1"
                                       variant="soft"
+                                      color="green"
                                       className="cursor-pointer"
-                                      onClick={() => openLogs(integration.id)}
+                                      disabled={validatingId === integration.id}
+                                      onClick={() => validateIntegration(integration.id)}
                                     >
-                                      <Icon icon="lucide:file-text" width="14" height="14" />
-                                      {t("integration.logs")}
+                                      <Icon
+                                        icon={
+                                          validatingId === integration.id
+                                            ? "lucide:loader"
+                                            : "lucide:shield-check"
+                                        }
+                                        width="14"
+                                        height="14"
+                                        className={
+                                          validatingId === integration.id ? "animate-spin" : ""
+                                        }
+                                      />
+                                      {t("integration.validate")}
                                     </Button>
                                     <Button
                                       size="1"
                                       variant="soft"
                                       className="cursor-pointer"
-                                      aria-label={t("integration.syncDns")}
-                                      title={t("integration.syncDns")}
-                                      disabled={syncingId === integration.id}
-                                      onClick={() => syncDns(integration.id)}
+                                      onClick={() =>
+                                        navigate(`/integrations/${integration.id}/edit`)
+                                      }
                                     >
-                                      <Icon
-                                        icon={syncingId === integration.id ? "lucide:loader" : "lucide:refresh-cw"}
-                                        width="14"
-                                        height="14"
-                                        className={syncingId === integration.id ? "animate-spin" : ""}
-                                      />
+                                      <Icon icon="lucide:pencil" width="14" height="14" />
+                                      {t("common.edit")}
+                                    </Button>
+                                    <Button
+                                      size="1"
+                                      variant="soft"
+                                      className="cursor-pointer"
+                                      color="red"
+                                      onClick={() => setDeleteId(integration.id)}
+                                    >
+                                      <Icon icon="lucide:trash" width="14" height="14" />
+                                      {t("common.delete")}
                                     </Button>
                                   </>
                                 )}
-                                <Button
-                                  size="1"
-                                  variant="soft"
-                                  color="green"
-                                  className="cursor-pointer"
-                                  disabled={validatingId === integration.id}
-                                  onClick={() => validateIntegration(integration.id)}
-                                >
-                                  <Icon
-                                    icon={validatingId === integration.id ? "lucide:loader" : "lucide:shield-check"}
-                                    width="14"
-                                    height="14"
-                                    className={validatingId === integration.id ? "animate-spin" : ""}
-                                  />
-                                  {t("integration.validate")}
-                                </Button>
-                                <Button
-                                  size="1"
-                                  variant="soft"
-                                  className="cursor-pointer"
-                                  onClick={() => navigate(`/integrations/${integration.id}/edit`)}
-                                >
-                                  <Icon icon="lucide:pencil" width="14" height="14" />
-                                  {t("common.edit")}
-                                </Button>
-                                <Button
-                                  size="1"
-                                  variant="soft"
-                                  className="cursor-pointer"
-                                  color="red"
-                                  onClick={() => setDeleteId(integration.id)}
-                                >
-                                  <Icon icon="lucide:trash" width="14" height="14" />
-                                  {t("common.delete")}
-                                </Button>
                               </Flex>
                             </Table.Cell>
                           </Table.Row>

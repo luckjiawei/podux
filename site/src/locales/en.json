@@ -508,6 +508,8 @@
     "status_active": "Active",
     "status_invalid": "Invalid",
     "status_expired": "Expired",
+    "status_deleting": "Deleting",
+    "status_cleanup_failed": "Cleanup failed",
     "saving": "Saving...",
     "saveChanges": "Save Changes",
     "validate": "Validate",
@@ -525,7 +527,7 @@
     "apiTokenHint": "Required token permissions: Zone:Read + DNS:Edit, so Podux can create the CNAME records for your hostnames.",
     "required": "Required",
     "fetchFailed": "Failed to fetch integrations",
-    "deleteSuccess": "Integration deleted successfully",
+    "deleteSuccess": "Deletion started; the tunnel cleanup continues in the background",
     "deleteFailed": "Failed to delete integration",
     "validationFailed": "Validation failed",
     "validationSuccessful": "Validation successful",
@@ -540,7 +542,11 @@
     "syncDns": "Sync DNS",
     "syncDnsSuccess": "DNS synced: {{created}} created, {{updated}} updated, {{noop}} unchanged",
     "syncDnsConflicts": "Some hostnames have conflicting DNS records (left untouched)",
-    "syncDnsFailed": "Failed to sync DNS"
+    "syncDnsFailed": "Failed to sync DNS",
+    "cleanupInProgress": "Cleanup in progress",
+    "retryCleanup": "Clean up leftover tunnel",
+    "retryCleanupSuccess": "Leftover tunnel removed; the integration is deleted",
+    "retryCleanupFailed": "Failed to clean up the leftover tunnel"
   },
   "error": {
     "notFound": "Page Not Found",

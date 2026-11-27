@@ -9,7 +9,7 @@ export interface Integration {
   integrationsType: "cloudflare";
   metadata: Record<string, unknown>;
   credentials: string;
-  status: "active" | "invalid" | "expired";
+  status: "active" | "invalid" | "expired" | "deleting" | "cleanup_failed";
   created: string;
   updated: string;
 }
@@ -136,6 +136,7 @@ export function useIntegrations() {
 
   const [validatingId, setValidatingId] = useState<string | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
 
   const deleteIntegration = async (id: string) => {
     try {
@@ -147,6 +148,25 @@ export function useIntegrations() {
       toast.success(t("integration.deleteSuccess"));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("integration.deleteFailed"));
+    }
+  };
+
+  // Retries the background cleanup of a record whose Cloudflare tunnel removal
+  // failed. The record is only deleted when the backend returns 200.
+  const retryCleanup = async (id: string) => {
+    try {
+      setRetryingId(id);
+      const res = await apiPost(`/api/integrations/${id}/retry-cleanup`, {});
+      if (!res.ok) {
+        throw new Error(await readError(res, t("integration.retryCleanupFailed")));
+      }
+      toast.success(t("integration.retryCleanupSuccess"));
+      await fetchIntegrations();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("integration.retryCleanupFailed"));
+      await fetchIntegrations();
+    } finally {
+      setRetryingId(null);
     }
   };
 
@@ -252,6 +272,8 @@ export function useIntegrations() {
     validatingId,
     syncingId,
     syncDns,
+    retryingId,
+    retryCleanup,
     running,
     busyId,
     startTunnel,

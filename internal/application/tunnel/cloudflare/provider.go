@@ -64,6 +64,9 @@ func (p *Provider) Launch(id string) error {
 	if err != nil {
 		return fmt.Errorf("find integration: %w", err)
 	}
+	if status := record.GetString("status"); !integration.IsActiveStatus(status) {
+		return fmt.Errorf("integration %s is not active (status %q)", id, status)
+	}
 
 	var meta integration.IntegrationMeta
 	if rawMeta := record.Get("metadata"); rawMeta != nil {

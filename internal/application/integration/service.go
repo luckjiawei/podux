@@ -16,14 +16,36 @@ type CloudflareAccount struct {
 	Name string `json:"name"`
 }
 
-// maskToken returns a redacted representation of a credential token safe for logging.
-// e.g. "abcd1234efgh5678" → "abcd****5678"
-// Tokens shorter than 8 characters are replaced entirely with "****".
+// Integration status values stored in fh_integrations.status.
+const (
+	StatusActive  = "active"
+	StatusInvalid = "invalid"
+	StatusExpired = "expired"
+	// StatusDeleting marks a record whose teardown started: the cloudflared
+	// process is stopped and DNS is cleaned up, while the Cloudflare tunnel is
+	// removed in the background. The record is kept because the cleanup still
+	// needs its API token.
+	StatusDeleting = "deleting"
+	// StatusCleanupFailed marks a record whose background cleanup gave up. The
+	// record is kept so the user can retry the tunnel removal.
+	StatusCleanupFailed = "cleanup_failed"
+)
+
+// IsActiveStatus reports whether an integration status can back tunnels, DNS
+// reconciliation and proxy sync. Records that are being deleted (deleting or
+// cleanup_failed) must never be treated as live.
+func IsActiveStatus(status string) bool {
+	return status == StatusActive
+}
+
+// maskToken returns a redacted representation of a credential token safe for
+// logging. Only the last four characters are kept, e.g. "••••82cc", so a log
+// line never reveals the token prefix.
 func maskToken(token string) string {
-	if len(token) <= 8 {
-		return "****"
+	if len(token) <= 4 {
+		return "••••"
 	}
-	return token[:4] + "****" + token[len(token)-4:]
+	return "••••" + token[len(token)-4:]
 }
 
 // ValidateCloudflare calls GET /v4/accounts to verify the token and returns

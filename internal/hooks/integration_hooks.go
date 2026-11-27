@@ -60,6 +60,13 @@ func registerIntegrationHooks(app core.App) {
 				logger.Error("auto-validate: record disappeared before save", "error", err)
 				return
 			}
+			// A delete may have started while validation was running. Never
+			// overwrite a teardown status: the record is about to disappear and
+			// the cleanup state machine must stay in control.
+			if status := record.GetString("status"); status == integration.StatusDeleting || status == integration.StatusCleanupFailed {
+				logger.Info("auto-validate: skipping save, integration is being deleted", "status", status)
+				return
+			}
 			record.Set("status", status)
 			if accounts != nil {
 				record.Set("metadata", integration.WithAccounts(record.Get("metadata"), accounts))
