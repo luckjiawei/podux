@@ -493,7 +493,7 @@
     "noIntegrationsMatch": "No integrations match your search query",
     "clearSearch": "Clear Search",
     "confirmDeletion": "Confirm Deletion",
-    "deleteConfirmMessage": "Are you sure you want to delete this integration? This action cannot be undone.",
+    "deleteConfirmMessage": "Are you sure you want to delete this integration? The Cloudflare tunnel and its DNS records will be deleted as well. This action cannot be undone.",
     "sectionBasic": "Basic Info",
     "sectionCredentials": "Credentials",
     "sectionMetadata": "Metadata",

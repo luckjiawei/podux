@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -338,13 +339,121 @@ func (s *CloudflareService) DeleteDNSForIntegration(ctx context.Context, integra
 
 // WithAccounts replaces only the accounts list in an integration's metadata,
 // keeping the tunnel and DNS entries that are needed to clean up routes later.
+// The returned map is always writable: metadata may be nil, a JSON null, or
+// some non-object value, and decoding those into a map leaves it nil.
 func WithAccounts(raw any, accounts []CloudflareAccount) map[string]any {
 	meta := make(map[string]any)
 	if raw != nil {
 		if encoded, err := json.Marshal(raw); err == nil {
-			_ = json.Unmarshal(encoded, &meta)
+			var decoded map[string]any
+			if err := json.Unmarshal(encoded, &decoded); err == nil && decoded != nil {
+				meta = decoded
+			}
 		}
 	}
 	meta["accounts"] = accounts
 	return meta
+}
+
+// Tunnel deletion retry policy. Cloudflare keeps reporting "active
+// connections" for roughly a minute after cloudflared exits, so the delete is
+// retried a few times with a delay. Both values are variables so tests can
+// shrink the delay.
+var (
+	tunnelDeleteMaxAttempts = 5
+	tunnelDeleteRetryDelay  = 12 * time.Second
+)
+
+// isTunnelDeleteRetryable reports whether the error means the tunnel still has
+// connected replicas and is worth retrying. Other errors (bad token, unknown
+// tunnel) are not retried.
+func isTunnelDeleteRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "active connections") || strings.Contains(msg, "active connection")
+}
+
+// deleteTunnelWithRetry retries the "active connections" case with a delay and
+// returns the last error when every attempt fails. Non-retryable errors are
+// returned immediately.
+func deleteTunnelWithRetry(
+	ctx context.Context,
+	tunnelID string,
+	logger *slog.Logger,
+	attempts int,
+	delay time.Duration,
+	deleteFn func() error,
+) error {
+	if attempts < 1 {
+		attempts = 1
+	}
+
+	var lastErr error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		err := deleteFn()
+		if err == nil {
+			logger.Info("cloudflare tunnel deleted", "tunnelId", tunnelID, "attempt", attempt)
+			return nil
+		}
+		lastErr = err
+
+		if !isTunnelDeleteRetryable(err) {
+			logger.Warn("cloudflare tunnel delete failed without retry",
+				"tunnelId", tunnelID, "attempt", attempt, "error", err)
+			return err
+		}
+		if attempt == attempts {
+			break
+		}
+
+		logger.Info("cloudflare tunnel still has active connections, retrying",
+			"tunnelId", tunnelID, "attempt", attempt, "retryIn", delay)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+
+	return fmt.Errorf("delete tunnel %q after %d attempts: %w", tunnelID, attempts, lastErr)
+}
+
+// DeleteTunnelForIntegration removes the tunnel recorded in the integration's
+// metadata. A missing tunnel is not an error. Retryable "active connections"
+// failures are retried with a delay; any final failure is returned so the
+// caller can log it while still deleting the record.
+func (s *CloudflareService) DeleteTunnelForIntegration(ctx context.Context, integrationID string) error {
+	logger := s.logger.With("integrationId", integrationID, "source", "tunnel-delete")
+
+	record, err := s.app.FindRecordById("fh_integrations", integrationID)
+	if err != nil {
+		return fmt.Errorf("find integration: %w", err)
+	}
+
+	var meta IntegrationMeta
+	if rawMeta := record.Get("metadata"); rawMeta != nil {
+		encoded, _ := json.Marshal(rawMeta)
+		if err := json.Unmarshal(encoded, &meta); err != nil {
+			return fmt.Errorf("parse metadata: %w", err)
+		}
+	}
+	if meta.Tunnel == nil || meta.Tunnel.ID == "" {
+		logger.Info("cloudflare tunnel delete: no recorded tunnel, skipped")
+		return nil
+	}
+	if len(meta.Accounts) == 0 {
+		return fmt.Errorf("integration metadata has no account for tunnel %q", meta.Tunnel.ID)
+	}
+	apiToken := record.GetString("credentials")
+	if apiToken == "" {
+		return fmt.Errorf("integration has no credentials")
+	}
+	accountID := meta.Accounts[0].ID
+	tunnelID := meta.Tunnel.ID
+
+	return deleteTunnelWithRetry(ctx, tunnelID, logger, tunnelDeleteMaxAttempts, tunnelDeleteRetryDelay, func() error {
+		return DeleteTunnel(ctx, apiToken, accountID, tunnelID)
+	})
 }

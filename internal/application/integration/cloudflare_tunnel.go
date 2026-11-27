@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 )
 
 // TunnelInfo holds a Cloudflare tunnel's identity and secret token.
@@ -144,4 +145,23 @@ func SyncIngress(ctx context.Context, apiToken, accountID, tunnelID string, rout
 
 	logger.Info("cloudflare tunnel ingress synced", "tunnelId", tunnelID, "routeCount", len(routes))
 	return nil
+}
+
+// DeleteTunnel removes a Cloudflare tunnel via the API. Cloudflare rejects the
+// call while cloudflared replicas are still connected, so callers should retry
+// the "active connections" case.
+func DeleteTunnel(ctx context.Context, apiToken, accountID, tunnelID string) error {
+	if apiToken == "" {
+		return fmt.Errorf("missing api token")
+	}
+	if accountID == "" {
+		return fmt.Errorf("missing account id")
+	}
+	if tunnelID == "" {
+		return fmt.Errorf("missing tunnel id")
+	}
+
+	path := fmt.Sprintf("/accounts/%s/cfd_tunnel/%s", url.PathEscape(accountID), url.PathEscape(tunnelID))
+	_, err := cfRequest(ctx, apiToken, http.MethodDelete, path, nil)
+	return err
 }

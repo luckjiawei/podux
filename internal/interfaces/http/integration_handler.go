@@ -3,6 +3,7 @@ package httphandler
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -348,6 +349,7 @@ func (h *IntegrationHandler) RegisterHandlers(e *core.ServeEvent) {
 
 		step := ""
 		err = runIntegrationTeardown(
+			logger,
 			func() error {
 				step = "terminate"
 				if !isCloudflare || h.tunnelProvider == nil {
@@ -361,6 +363,13 @@ func (h *IntegrationHandler) RegisterHandlers(e *core.ServeEvent) {
 					return 0, nil
 				}
 				return h.cloudflare.DeleteDNSForIntegration(e.Request.Context(), id)
+			},
+			func() error {
+				step = "tunnel"
+				if !isCloudflare {
+					return nil
+				}
+				return h.cloudflare.DeleteTunnelForIntegration(e.Request.Context(), id)
 			},
 			func() error {
 				step = "record"
@@ -393,14 +402,28 @@ func syncDNSResponse(result integration.DNSResult) map[string]any {
 	}
 }
 
-// runIntegrationTeardown runs the teardown steps in a fixed order and stops at
-// the first error, so a failed step never leaves a half-deleted integration.
-func runIntegrationTeardown(stopTunnel func() error, removeDNS func() (int, error), removeRecord func() error) error {
+// runIntegrationTeardown runs the teardown steps in a fixed order: stop the
+// tunnel process, remove the DNS records, delete the Cloudflare tunnel, and
+// finally delete the integration record. A failure in the first two steps
+// aborts so the record is kept for a retry, while a tunnel deletion failure is
+// only logged: the tunnel may still hold connections for a minute and must not
+// block removing the integration.
+func runIntegrationTeardown(
+	logger *slog.Logger,
+	stopTunnel func() error,
+	removeDNS func() (int, error),
+	removeTunnel func() error,
+	removeRecord func() error,
+) error {
 	if err := stopTunnel(); err != nil {
 		return err
 	}
 	if _, err := removeDNS(); err != nil {
 		return err
+	}
+	if err := removeTunnel(); err != nil && logger != nil {
+		logger.Error("integration delete: cloudflare tunnel cleanup failed",
+			"step", "tunnel", "error", err)
 	}
 	return removeRecord()
 }
