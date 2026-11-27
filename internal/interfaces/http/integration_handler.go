@@ -3,6 +3,7 @@ package httphandler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -360,6 +361,45 @@ func (h *IntegrationHandler) RegisterHandlers(e *core.ServeEvent) {
 		return e.JSON(200, syncDNSResponse(result))
 	}))
 
+	// GET /api/integrations/{id}/dns-status
+	// Live publish check for one cloudflare integration: per enabled proxy and
+	// hostname, whether the tunnel ingress route and the proxied CNAME exist.
+	// Never cached. All CF calls happen in the service; this route only maps
+	// local/record errors to status codes.
+	e.Router.GET("/api/integrations/{id}/dns-status", requireAuth(func(e *core.RequestEvent) error {
+		id := e.Request.PathValue("id")
+		if !validID.MatchString(id) {
+			return e.JSON(400, map[string]string{"error": "invalid id format"})
+		}
+
+		record, err := h.app.FindRecordById("fh_integrations", id)
+		if err != nil {
+			return e.JSON(404, map[string]string{"error": "integration not found"})
+		}
+		if record.GetString("integrationsType") != "cloudflare" {
+			return e.JSON(400, map[string]string{"error": "only cloudflare integrations support publish status"})
+		}
+		if status := record.GetString("status"); !integration.IsActiveStatus(status) {
+			return e.JSON(409, map[string]string{
+				"error":  fmt.Sprintf("integration is not active (status %q)", status),
+				"status": status,
+			})
+		}
+
+		result, err := h.cloudflare.CheckPublishStatus(e.Request.Context(), id)
+		if err != nil {
+			switch {
+			case errors.Is(err, integration.ErrIntegrationNoTunnel),
+				errors.Is(err, integration.ErrIntegrationNoAccounts):
+				return e.JSON(400, map[string]string{"error": err.Error()})
+			default:
+				h.app.Logger().Error("dns-status failed", "error", err, "integrationId", id)
+				return e.JSON(500, map[string]string{"error": "failed to check publish status"})
+			}
+		}
+		return e.JSON(200, result)
+	}))
+
 	// DELETE /api/integrations/{id}
 	// The request only does the fast, synchronous part: stop cloudflared and
 	// remove the CNAMEs this integration created. Then the record is marked
@@ -466,6 +506,7 @@ func syncDNSResponse(result integration.DNSResult) map[string]any {
 		"noop":              result.Noop,
 		"conflicts":         result.Conflicts,
 		"errors":            result.Errors,
+		"ingressRoutes":     result.IngressRoutes,
 		"conflictHostnames": result.ConflictHostnames,
 		"details":           result.ErrorDetails,
 	}

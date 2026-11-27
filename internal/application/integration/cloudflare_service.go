@@ -83,35 +83,7 @@ func (s *CloudflareService) SyncTunnelForProxy(ctx context.Context, integrationI
 	}
 
 	// 5. Build ingress routes
-	routes := make([]IngressRoute, 0, len(proxies))
-	for _, p := range proxies {
-		domains := recordStringSlice(p, "customDomains")
-		if len(domains) == 0 {
-			continue
-		}
-		localIP := p.GetString("localIP")
-		if localIP == "" {
-			localIP = "127.0.0.1"
-		}
-		localPort := p.GetString("localPort")
-		if localPort == "" {
-			continue
-		}
-		// A Cloudflare public hostname is HTTP(S); honour an explicit https
-		// proxyType so TLS backends are not silently downgraded to http.
-		scheme := "http"
-		if strings.EqualFold(p.GetString("proxyType"), "https") {
-			scheme = "https"
-		}
-		service := fmt.Sprintf("%s://%s:%s", scheme, localIP, localPort)
-		// Each hostname in customDomains gets its own ingress entry
-		for _, hostname := range domains {
-			if hostname == "" {
-				continue
-			}
-			routes = append(routes, IngressRoute{Hostname: hostname, Service: service})
-		}
-	}
+	routes := buildIngressRoutes(proxies)
 
 	// 6. Push ingress config to Cloudflare
 	if err := SyncIngress(ctx, apiToken, accountID, tunnel.ID, routes, logger); err != nil {
@@ -121,10 +93,7 @@ func (s *CloudflareService) SyncTunnelForProxy(ctx context.Context, integrationI
 	// 7. Ensure a proxied CNAME exists for every public hostname, and drop
 	//     records whose hostname disappeared. Ingress alone does not route
 	//     traffic: without DNS the hostname never reaches the tunnel.
-	hostnames := make([]string, 0, len(routes))
-	for _, route := range routes {
-		hostnames = append(hostnames, route.Hostname)
-	}
+	hostnames := ingressHostnames(routes)
 
 	dnsResult, dnsErr := EnsureDNSCNAMEs(ctx, apiToken, hostnames, tunnel.ID, meta.DNS, logger)
 	entries := MergeDNSEntries(dnsResult.Entries, meta.DNS, hostnames)
@@ -242,10 +211,11 @@ func recordStringSlice(record *core.Record, field string) []string {
 	return out
 }
 
-// ReconcileDNS reruns CNAME reconciliation for one integration using its
-// existing tunnel. It is the retry path behind POST /api/integrations/sync-dns
-// and the startup check. It returns the per-action counters and any conflict or
-// API error details.
+// ReconcileDNS reruns ingress + CNAME reconciliation for one integration using
+// its existing tunnel. It is the retry path behind POST /api/integrations/sync-dns
+// and the startup check: routes that are missing from the tunnel configuration
+// are pushed, then DNS is reconciled. It returns the per-action counters and any
+// conflict or API error details.
 func (s *CloudflareService) ReconcileDNS(ctx context.Context, integrationID string) (DNSResult, error) {
 	logger := s.logger.With("integrationId", integrationID, "source", "dns-reconcile")
 
@@ -272,18 +242,90 @@ func (s *CloudflareService) ReconcileDNS(ctx context.Context, integrationID stri
 	if meta.Tunnel == nil || meta.Tunnel.ID == "" {
 		return DNSResult{}, fmt.Errorf("integration has no tunnel yet; create a cloudflare proxy first")
 	}
+	if len(meta.Accounts) == 0 {
+		return DNSResult{}, fmt.Errorf("integration has no validated accounts; validate first")
+	}
+	accountID := meta.Accounts[0].ID
 
-	hostnames, err := s.collectCloudflareHostnames(integrationID)
+	proxies, err := s.collectCloudflareProxies(integrationID)
 	if err != nil {
 		return DNSResult{}, err
 	}
+	routes := buildIngressRoutes(proxies)
+	hostnames := ingressHostnames(routes)
 
+	problems := make([]string, 0)
+
+	// 1. Re-push the full ingress config so a hostname deleted from the tunnel
+	//    (or never sent because of a past bug) is restored.
+	ingressErr := SyncIngress(ctx, apiToken, accountID, meta.Tunnel.ID, routes, logger)
+	if ingressErr != nil {
+		logger.Warn("cloudflare ingress reconcile failed", "error", ingressErr)
+		problems = append(problems, fmt.Sprintf("sync ingress: %v", ingressErr))
+	}
+
+	// 2. Reconcile DNS for the same hostnames.
 	result, dnsErr := EnsureDNSCNAMEs(ctx, apiToken, hostnames, meta.Tunnel.ID, meta.DNS, logger)
 	meta.DNS = MergeDNSEntries(result.Entries, meta.DNS, hostnames)
 	if saveErr := s.saveMetadata(record, &meta, logger); saveErr != nil {
 		logger.Error("failed to persist DNS metadata", "error", saveErr)
 	}
-	return result, dnsErr
+	result.IngressRoutes = len(routes)
+	if ingressErr != nil {
+		result.Errors++
+		result.ErrorDetails = append(result.ErrorDetails, fmt.Sprintf("sync ingress: %v", ingressErr))
+	}
+	if dnsErr != nil {
+		problems = append(problems, dnsErr.Error())
+	}
+	if len(problems) > 0 {
+		return result, fmt.Errorf("%s", strings.Join(problems, "; "))
+	}
+	return result, nil
+}
+
+// buildIngressRoutes maps every enabled proxy's customDomains to one ingress
+// route each. A proxy without a port contributes nothing, matching the old
+// inline behaviour.
+func buildIngressRoutes(proxies []*core.Record) []IngressRoute {
+	routes := make([]IngressRoute, 0, len(proxies))
+	for _, p := range proxies {
+		domains := recordStringSlice(p, "customDomains")
+		if len(domains) == 0 {
+			continue
+		}
+		localIP := p.GetString("localIP")
+		if localIP == "" {
+			localIP = "127.0.0.1"
+		}
+		localPort := p.GetString("localPort")
+		if localPort == "" {
+			continue
+		}
+		// A Cloudflare public hostname is HTTP(S); honour an explicit https
+		// proxyType so TLS backends are not silently downgraded to http.
+		scheme := "http"
+		if strings.EqualFold(p.GetString("proxyType"), "https") {
+			scheme = "https"
+		}
+		service := fmt.Sprintf("%s://%s:%s", scheme, localIP, localPort)
+		for _, hostname := range domains {
+			if hostname == "" {
+				continue
+			}
+			routes = append(routes, IngressRoute{Hostname: hostname, Service: service})
+		}
+	}
+	return routes
+}
+
+// ingressHostnames returns the public hostnames carried by routes.
+func ingressHostnames(routes []IngressRoute) []string {
+	hostnames := make([]string, 0, len(routes))
+	for _, route := range routes {
+		hostnames = append(hostnames, route.Hostname)
+	}
+	return hostnames
 }
 
 // AutoReconcileDNS waits for the tunnel auto-start window and then reconciles

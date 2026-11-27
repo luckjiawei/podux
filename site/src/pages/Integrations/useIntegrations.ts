@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { apiDelete, apiGet, apiPost } from "../../lib/api";
+import { type PublishStatusItem, type PublishStatusResponse } from "../../lib/publishStatus";
 import { toast } from "sonner";
 
 export interface Integration {
@@ -51,6 +52,7 @@ export function useIntegrations() {
   const [running, setRunning] = useState<Record<string, boolean>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [logsId, setLogsId] = useState<string | null>(null);
+  const [publishById, setPublishById] = useState<Record<string, PublishStatusItem[]>>({});
 
   const fetchStatuses = useCallback(async (items: Integration[]) => {
     const cloudflareItems = items.filter((item) => item.integrationsType === "cloudflare");
@@ -71,6 +73,32 @@ export function useIntegrations() {
       })
     );
     setRunning(Object.fromEntries(results));
+  }, []);
+
+  // Live publish state per integration. Cloudflare is called once per
+  // integration, not once per hostname; a failed check simply leaves the row
+  // without a status instead of breaking the page.
+  const fetchPublishStatuses = useCallback(async (items: Integration[]) => {
+    const targets = items.filter(
+      (item) => item.integrationsType === "cloudflare" && item.status === "active"
+    );
+    if (targets.length === 0) {
+      setPublishById({});
+      return;
+    }
+    const results = await Promise.all(
+      targets.map(async (item) => {
+        try {
+          const res = await apiGet(`/api/integrations/${item.id}/dns-status`);
+          if (!res.ok) return [item.id, [] as PublishStatusItem[]] as const;
+          const data = (await res.json()) as PublishStatusResponse;
+          return [item.id, data.items ?? []] as const;
+        } catch {
+          return [item.id, [] as PublishStatusItem[]] as const;
+        }
+      })
+    );
+    setPublishById(Object.fromEntries(results));
   }, []);
 
   const fetchIntegrations = useCallback(
@@ -101,6 +129,7 @@ export function useIntegrations() {
         setTotalPages(result.totalPages);
         initializedRef.current = true;
         void fetchStatuses(result.items);
+        void fetchPublishStatuses(result.items);
       } catch (err) {
         if ((err as any)?.isAbort) return;
         toast.error(err instanceof Error ? err.message : t("integration.fetchFailed"));
@@ -109,7 +138,7 @@ export function useIntegrations() {
         setRefreshing(false);
       }
     },
-    [page, search, t, fetchStatuses]
+    [page, search, t, fetchStatuses, fetchPublishStatuses]
   );
 
   useEffect(() => {
@@ -276,6 +305,7 @@ export function useIntegrations() {
     retryCleanup,
     running,
     busyId,
+    publishById,
     startTunnel,
     stopTunnel,
     logsId,

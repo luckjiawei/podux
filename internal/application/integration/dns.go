@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -96,6 +97,7 @@ type DNSResult struct {
 	Noop              int
 	Conflicts         int
 	Errors            int
+	IngressRoutes     int
 	ConflictHostnames []string
 	ErrorDetails      []string
 }
@@ -165,6 +167,55 @@ type cfAPIError struct {
 	Message string `json:"message"`
 }
 
+// cfRequestError keeps the HTTP status and Cloudflare error code a plain string
+// would lose, so callers can tell a permission failure from a real conflict.
+type cfRequestError struct {
+	StatusCode int
+	Code       int
+	Message    string
+}
+
+func (e *cfRequestError) Error() string {
+	if e.Message != "" && e.Code != 0 {
+		return fmt.Sprintf("cloudflare: %s (code %d)", e.Message, e.Code)
+	}
+	if e.Message != "" {
+		return "cloudflare: " + e.Message
+	}
+	return fmt.Sprintf("cloudflare: request failed (status %d)", e.StatusCode)
+}
+
+// cloudflareErrorKind classifies a Cloudflare request error for the UI:
+// "permission", "network", "unknown" (empty when err is nil).
+func cloudflareErrorKind(err error) string {
+	if err == nil {
+		return ""
+	}
+	var apiErr *cfRequestError
+	if errors.As(err, &apiErr) {
+		switch apiErr.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return "permission"
+		}
+		switch apiErr.Code {
+		case 9109, 10000, 10001, 6103, 6003:
+			// 9109/10000/10001: unauthorized/authentication, 6103/6003: bad token headers.
+			return "permission"
+		}
+		lower := strings.ToLower(apiErr.Message)
+		if strings.Contains(lower, "unauthorized") || strings.Contains(lower, "authentication") ||
+			strings.Contains(lower, "permission") || strings.Contains(lower, "forbidden") {
+			return "permission"
+		}
+		return "unknown"
+	}
+	var netErr interface{ Timeout() bool }
+	if errors.As(err, &netErr) || strings.Contains(err.Error(), "network error") {
+		return "network"
+	}
+	return "unknown"
+}
+
 // cfRequest performs one Cloudflare API call and returns its raw result.
 func cfRequest(ctx context.Context, apiToken, method, path string, body any) (json.RawMessage, error) {
 	var payload io.Reader
@@ -201,9 +252,10 @@ func cfRequest(ctx context.Context, apiToken, method, path string, body any) (js
 	}
 	if !envelope.Success {
 		if len(envelope.Errors) > 0 {
-			return nil, fmt.Errorf("cloudflare: %s (code %d)", envelope.Errors[0].Message, envelope.Errors[0].Code)
+			first := envelope.Errors[0]
+			return nil, &cfRequestError{StatusCode: resp.StatusCode, Code: first.Code, Message: first.Message}
 		}
-		return nil, fmt.Errorf("cloudflare: request failed (status %d)", resp.StatusCode)
+		return nil, &cfRequestError{StatusCode: resp.StatusCode}
 	}
 	return envelope.Result, nil
 }

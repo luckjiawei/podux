@@ -8,6 +8,7 @@ import {
   Table,
   TextField,
   AlertDialog,
+  Popover,
 } from "@radix-ui/themes";
 import { useNavigate } from "react-router-dom";
 import { useState, useEffect } from "react";
@@ -16,11 +17,106 @@ import { motion, AnimatePresence } from "framer-motion";
 import { AnimateNumber } from "../../components/AnimateNumber";
 import { EmptyState } from "../../components/EmptyState";
 import type { Integration } from "./useIntegrations";
+import { type PublishState, type PublishStatusItem, summarizePublish } from "../../lib/publishStatus";
 import { PageHeader } from "../../components/PageHeader";
 import { Loading } from "../../components/Loading";
 import { StatCard } from "../../components/StatCard";
 import { IntegrationLogsDialog } from "./IntegrationLogsDialog";
 import { useTranslation } from "react-i18next";
+
+const PUBLISH_COLOR: Record<PublishState, "green" | "amber" | "red" | "gray"> = {
+  ok: "green",
+  "ingress-missing": "amber",
+  "dns-missing": "amber",
+  error: "red",
+  unknown: "gray",
+};
+
+const PUBLISH_LABEL: Record<PublishState, string> = {
+  ok: "proxy.publishOk",
+  "ingress-missing": "proxy.publishIngressMissing",
+  "dns-missing": "proxy.publishDnsMissing",
+  error: "proxy.publishError",
+  unknown: "proxy.publishUnknown",
+};
+
+function switchDnsLabel(state: PublishStatusItem["dnsState"]): string {
+  switch (state) {
+    case "ok":
+      return "proxy.dnsStateOk";
+    case "missing":
+      return "proxy.dnsStateMissing";
+    case "mismatch":
+      return "proxy.dnsStateMismatch";
+    case "not-proxied":
+      return "proxy.dnsStateNotProxied";
+    default:
+      return "proxy.dnsStateUnknown";
+  }
+}
+
+// IntegrationPublishCell shows one badge per integration and lists the
+// per-hostname reasons in a popover, so the list view stays readable.
+function IntegrationPublishCell({ items }: { items?: PublishStatusItem[] }) {
+  const { t } = useTranslation();
+  if (!items) {
+    return (
+      <Text size="1" color="gray">
+        -
+      </Text>
+    );
+  }
+  if (items.length === 0) {
+    return (
+      <Text size="1" color="gray">
+        {t("integration.publishNoHostnames")}
+      </Text>
+    );
+  }
+
+  const state = summarizePublish(items);
+  return (
+    <Popover.Root>
+      <Popover.Trigger>
+        <button style={{ background: "none", border: "none", padding: 0, cursor: "pointer" }}>
+          <Badge color={PUBLISH_COLOR[state]} variant="soft">
+            {t(PUBLISH_LABEL[state])}
+          </Badge>
+        </button>
+      </Popover.Trigger>
+      <Popover.Content width="360px" style={{ maxHeight: "60vh", overflowY: "auto" }}>
+        <Flex direction="column" gap="2">
+          <Text size="2" weight="bold">
+            {t("proxy.publishDetailTitle")}
+          </Text>
+          {items.map((item) => (
+            <Flex key={`${item.proxyId}-${item.hostname}`} direction="column" gap="1">
+              <Text size="2" weight="medium" style={{ wordBreak: "break-all" }}>
+                {item.hostname}
+              </Text>
+              <Text size="1" color={item.ingressState === "ok" ? "gray" : "amber"}>
+                {t("proxy.publishIngress")}:{" "}
+                {item.ingressState === "ok"
+                  ? t("proxy.ingressStateOk")
+                  : item.ingressState === "missing"
+                    ? t("proxy.ingressStateMissing")
+                    : t("proxy.ingressStateUnknown")}
+              </Text>
+              <Text size="1" color={item.dnsState === "ok" ? "gray" : "amber"}>
+                {t("proxy.publishDns")}: {t(switchDnsLabel(item.dnsState))}
+              </Text>
+              {item.error && (
+                <Text size="1" color="red" style={{ wordBreak: "break-all" }}>
+                  {item.error}
+                </Text>
+              )}
+            </Flex>
+          ))}
+        </Flex>
+      </Popover.Content>
+    </Popover.Root>
+  );
+}
 
 interface IntegrationsViewProps {
   integrations: Integration[];
@@ -35,6 +131,7 @@ interface IntegrationsViewProps {
   retryCleanup: (id: string) => void;
   running: Record<string, boolean>;
   busyId: string | null;
+  publishById: Record<string, PublishStatusItem[]>;
   startTunnel: (id: string) => void;
   stopTunnel: (id: string) => void;
   logsId: string | null;
@@ -75,6 +172,7 @@ export function IntegrationsView({
   retryCleanup,
   running,
   busyId,
+  publishById,
   startTunnel,
   stopTunnel,
   logsId,
@@ -299,6 +397,7 @@ export function IntegrationsView({
                           <Table.ColumnHeaderCell>
                             {t("integration.runtime")}
                           </Table.ColumnHeaderCell>
+                          <Table.ColumnHeaderCell>{t("proxy.publishStatus")}</Table.ColumnHeaderCell>
                           <Table.ColumnHeaderCell>{t("common.created")}</Table.ColumnHeaderCell>
                           <Table.ColumnHeaderCell>{t("common.actions")}</Table.ColumnHeaderCell>
                         </Table.Row>
@@ -353,6 +452,15 @@ export function IntegrationsView({
                               ) : (
                                 <Text size="2" color="gray">
                                   —
+                                </Text>
+                              )}
+                            </Table.Cell>
+                            <Table.Cell>
+                              {integration.integrationsType === "cloudflare" ? (
+                                <IntegrationPublishCell items={publishById[integration.id]} />
+                              ) : (
+                                <Text size="1" color="gray">
+                                  -
                                 </Text>
                               )}
                             </Table.Cell>

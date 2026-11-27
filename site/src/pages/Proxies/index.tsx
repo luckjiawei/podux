@@ -2,7 +2,7 @@ import { useProxies } from "./useProxies";
 import { ProxiesView } from "./ProxiesPage.view";
 
 export function ProxiesPage() {
-  const { proxies, loading, refreshing, stats, deleteProxy, toggleStatus, refreshProxies, page, setPage, totalPages, search, setSearch } = useProxies();
+  const { proxies, loading, refreshing, stats, deleteProxy, toggleStatus, refreshProxies, page, setPage, totalPages, search, setSearch, publishById, resyncingId, resyncProxy } = useProxies();
 
   return (
     <ProxiesView
@@ -18,6 +18,9 @@ export function ProxiesPage() {
       totalPages={totalPages}
       search={search}
       setSearch={setSearch}
+      publishById={publishById}
+      resyncingId={resyncingId}
+      onResyncProxy={resyncProxy}
     />
   );
 }

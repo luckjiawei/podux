@@ -1,14 +1,194 @@
 import { Icon } from "@iconify/react";
 import frpLogo from "../../assets/frp.svg";
-import { Badge, Button, Card, Flex, Table, Text, TextField, AlertDialog } from "@radix-ui/themes";
+import { Badge, Button, Card, Flex, Table, Text, TextField, AlertDialog, Popover } from "@radix-ui/themes";
 import { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import { EmptyState } from "../../components/EmptyState";
 import { type Proxy } from "./useProxies";
+import { type PublishState, type PublishStatusItem, summarizePublish } from "../../lib/publishStatus";
 import { PageHeader } from "../../components/PageHeader";
 import { StatCard } from "../../components/StatCard";
 import { useTranslation } from "react-i18next";
+
+const PUBLISH_COLOR: Record<PublishState, "green" | "amber" | "red" | "gray"> = {
+  ok: "green",
+  "ingress-missing": "amber",
+  "dns-missing": "amber",
+  error: "red",
+  unknown: "gray",
+};
+
+const PUBLISH_ICON: Record<PublishState, string> = {
+  ok: "lucide:check-circle",
+  "ingress-missing": "lucide:route-off",
+  "dns-missing": "lucide:cloud-off",
+  error: "lucide:alert-triangle",
+  unknown: "lucide:help-circle",
+};
+
+function dnsStateLabel(state: PublishStatusItem["dnsState"]): string {
+  switch (state) {
+    case "ok":
+      return "proxy.dnsStateOk";
+    case "missing":
+      return "proxy.dnsStateMissing";
+    case "mismatch":
+      return "proxy.dnsStateMismatch";
+    case "not-proxied":
+      return "proxy.dnsStateNotProxied";
+    default:
+      return "proxy.dnsStateUnknown";
+  }
+}
+
+function PublishStatusCell({
+  proxy,
+  items,
+  resyncing,
+  onResync,
+}: {
+  proxy: Proxy;
+  items?: PublishStatusItem[];
+  resyncing: boolean;
+  onResync: (proxy: Proxy) => void;
+}) {
+  const { t } = useTranslation();
+  const state = summarizePublish(items);
+  const labelKey: Record<PublishState, string> = {
+    ok: "proxy.publishOk",
+    "ingress-missing": "proxy.publishIngressMissing",
+    "dns-missing": "proxy.publishDnsMissing",
+    error: "proxy.publishError",
+    unknown: "proxy.publishUnknown",
+  };
+  const errorKind = items?.find((item) => item.errorKind)?.errorKind;
+  const hint =
+    state === "ok"
+      ? t("proxy.publishHintOk")
+      : errorKind === "permission"
+        ? t("proxy.publishHintPermission")
+        : errorKind === "zone"
+          ? t("proxy.publishHintZone")
+          : errorKind
+            ? t("proxy.publishHintError")
+            : state === "ingress-missing"
+              ? t("proxy.publishHintIngress")
+              : state === "dns-missing"
+                ? t("proxy.publishHintDns")
+                : t("proxy.publishHintPending");
+
+  return (
+    <Popover.Root>
+      <Popover.Trigger>
+        <button
+          style={{
+            background: "none",
+            border: "none",
+            padding: 0,
+            cursor: "pointer",
+          }}
+          title={t("proxy.publishClickForDetail")}
+        >
+          <Badge color={PUBLISH_COLOR[state]} variant="soft">
+            {resyncing ? (
+              <Icon icon="lucide:loader-2" width="12" height="12" className="animate-spin" />
+            ) : (
+              <Icon icon={PUBLISH_ICON[state]} width="12" height="12" />
+            )}
+            {t(labelKey[state])}
+          </Badge>
+        </button>
+      </Popover.Trigger>
+      <Popover.Content width="380px" style={{ maxHeight: "60vh", overflowY: "auto" }}>
+        <Flex direction="column" gap="3">
+          <Flex justify="between" align="center" gap="2">
+            <Text size="2" weight="bold">
+              {t("proxy.publishDetailTitle")}
+            </Text>
+            <Badge color={PUBLISH_COLOR[state]} variant="soft">
+              {t(labelKey[state])}
+            </Badge>
+          </Flex>
+
+          <Text size="1" color="gray">
+            {hint}
+          </Text>
+
+          {items && items.length > 0 ? (
+            <Flex direction="column" gap="2">
+              {items.map((item) => (
+                <Card key={`${item.proxyId}-${item.hostname}`} variant="surface">
+                  <Flex direction="column" gap="1">
+                    <Text size="2" weight="medium" style={{ wordBreak: "break-all" }}>
+                      {item.hostname}
+                    </Text>
+                    <Text size="1" color={item.ingressState === "ok" ? "gray" : "amber"}>
+                      {t("proxy.publishIngress")}:{" "}
+                      {item.ingressState === "ok"
+                        ? t("proxy.ingressStateOk")
+                        : item.ingressState === "missing"
+                          ? t("proxy.ingressStateMissing")
+                          : t("proxy.ingressStateUnknown")}
+                    </Text>
+                    <Text size="1" color={item.dnsState === "ok" ? "gray" : "amber"}>
+                      {t("proxy.publishDns")}: {t(dnsStateLabel(item.dnsState))}
+                    </Text>
+                    {(item.dnsState === "mismatch" || item.dnsState === "not-proxied") &&
+                      item.actualTarget && (
+                        <Text size="1" color="gray" style={{ wordBreak: "break-all" }}>
+                          {t("proxy.publishActualTarget", { target: item.actualTarget })}
+                        </Text>
+                      )}
+                    {item.expectedTarget && (
+                      <Text size="1" color="gray" style={{ wordBreak: "break-all" }}>
+                        {t("proxy.publishExpectedTarget", { target: item.expectedTarget })}
+                      </Text>
+                    )}
+                    {item.error && (
+                      <Text size="1" color="red" style={{ wordBreak: "break-all" }}>
+                        {item.error}
+                      </Text>
+                    )}
+                  </Flex>
+                </Card>
+              ))}
+            </Flex>
+          ) : (
+            <Text size="1" color="gray">
+              {t("proxy.publishNoHostnames")}
+            </Text>
+          )}
+
+          {state !== "ok" && proxy.integrationId && (
+            <Button
+              size="2"
+              variant="soft"
+              onClick={() => onResync(proxy)}
+              disabled={resyncing}
+            >
+              <Icon
+                icon="lucide:refresh-cw"
+                width="14"
+                height="14"
+                className={resyncing ? "animate-spin" : ""}
+              />
+              {resyncing ? t("proxy.publishResyncing") : t("proxy.publishResync")}
+            </Button>
+          )}
+
+          {items && items.length > 0 && (
+            <Text size="1" color="gray">
+              {t("proxy.publishCheckedAt", {
+                time: new Date(items[0].checkedAt).toLocaleTimeString(),
+              })}
+            </Text>
+          )}
+        </Flex>
+      </Popover.Content>
+    </Popover.Root>
+  );
+}
 
 interface ProxiesViewProps {
   proxies: Proxy[];
@@ -27,6 +207,9 @@ interface ProxiesViewProps {
   totalPages: number;
   search: string;
   setSearch: (value: string) => void;
+  publishById: Record<string, PublishStatusItem[]>;
+  resyncingId: string | null;
+  onResyncProxy: (proxy: Proxy) => void;
 }
 
 export function ProxiesView({
@@ -42,6 +225,9 @@ export function ProxiesView({
   totalPages,
   search,
   setSearch,
+  publishById,
+  resyncingId,
+  onResyncProxy,
 }: ProxiesViewProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -203,6 +389,7 @@ export function ProxiesView({
                       <Table.ColumnHeaderCell>{t("proxy.localPort")}</Table.ColumnHeaderCell>
                       <Table.ColumnHeaderCell>{t("proxy.remotePortOrDomain")}</Table.ColumnHeaderCell>
                       <Table.ColumnHeaderCell>{t("proxy.bootStatus")}</Table.ColumnHeaderCell>
+                      <Table.ColumnHeaderCell>{t("proxy.publishStatus")}</Table.ColumnHeaderCell>
                       <Table.ColumnHeaderCell>{t("common.status")}</Table.ColumnHeaderCell>
                       <Table.ColumnHeaderCell>{t("common.actions")}</Table.ColumnHeaderCell>
                     </Table.Row>
@@ -372,6 +559,18 @@ export function ProxiesView({
                             />
                             {proxy.bootStatus === "online" ? t("proxy.online") : t("proxy.offline")}
                           </Badge>
+                        </Table.Cell>
+                        <Table.Cell>
+                          {proxy.tunnelType === "cloudflare" ? (
+                            <PublishStatusCell
+                              proxy={proxy}
+                              items={publishById[proxy.id]}
+                              resyncing={Boolean(proxy.integrationId) && resyncingId === proxy.integrationId}
+                              onResync={onResyncProxy}
+                            />
+                          ) : (
+                            <Text size="1" color="gray">-</Text>
+                          )}
                         </Table.Cell>
                         <Table.Cell>
                           <button
