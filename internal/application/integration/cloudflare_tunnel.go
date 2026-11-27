@@ -40,7 +40,7 @@ func EnsureTunnel(ctx context.Context, apiToken, accountID string, existing *Tun
 		"config_src": "cloudflare",
 	})
 
-	url := fmt.Sprintf("https://api.cloudflare.com/client/v4/accounts/%s/cfd_tunnel", accountID)
+	url := fmt.Sprintf("%s/accounts/%s/cfd_tunnel", cloudflareAPIBase, accountID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
@@ -110,8 +110,8 @@ func SyncIngress(ctx context.Context, apiToken, accountID, tunnelID string, rout
 	body, _ := json.Marshal(payload)
 
 	url := fmt.Sprintf(
-		"https://api.cloudflare.com/client/v4/accounts/%s/cfd_tunnel/%s/configurations",
-		accountID, tunnelID,
+		"%s/accounts/%s/cfd_tunnel/%s/configurations",
+		cloudflareAPIBase, accountID, tunnelID,
 	)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(body))
 	if err != nil {

@@ -150,8 +150,14 @@ func (s *CloudflareService) saveMetadata(record *core.Record, meta *IntegrationM
 	return nil
 }
 
-// collectCloudflareProxies returns the enabled cloudflare proxies that belong
-// to the integration, resolved through th_tunnels.integrationId.
+// collectCloudflareProxies returns the enabled proxies that belong to the
+// integration, resolved through th_tunnels.integrationId.
+//
+// fh_proxies.type is deliberately NOT part of the filter. The tunnel row is the
+// single source of truth for the backend: a proxy created from the UI only sets
+// tunnelId, so requiring type="cloudflare" silently dropped every UI-created
+// proxy and produced an ingress with no routes and no DNS records. Legacy rows
+// still get their type backfilled at startup, but it no longer decides routing.
 func (s *CloudflareService) collectCloudflareProxies(integrationID string) ([]*core.Record, error) {
 	tunnels, err := s.app.FindRecordsByFilter(
 		"th_tunnels",
@@ -173,7 +179,7 @@ func (s *CloudflareService) collectCloudflareProxies(integrationID string) ([]*c
 
 	proxies, err := s.app.FindRecordsByFilter(
 		"fh_proxies",
-		`type = "cloudflare" && status = "enabled"`,
+		`status = "enabled"`,
 		"-created", 0, 0, nil,
 	)
 	if err != nil {
@@ -182,7 +188,11 @@ func (s *CloudflareService) collectCloudflareProxies(integrationID string) ([]*c
 
 	out := make([]*core.Record, 0, len(proxies))
 	for _, proxy := range proxies {
-		if _, ok := tunnelIDs[proxy.GetString("tunnelId")]; ok {
+		tunnelID := proxy.GetString("tunnelId")
+		if tunnelID == "" {
+			continue
+		}
+		if _, ok := tunnelIDs[tunnelID]; ok {
 			out = append(out, proxy)
 		}
 	}

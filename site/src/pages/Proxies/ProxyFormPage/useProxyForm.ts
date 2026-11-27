@@ -255,6 +255,9 @@ export function useProxyForm() {
       }
 
       const payload: Record<string, unknown> = {
+        // th_tunnels.type is the source of truth for the backend; this field
+        // mirrors it so records stay self-describing and legacy reports work.
+        type: isCloudflare ? "cloudflare" : "frp",
         proxyType: formData.type,
         name: formData.name,
         localIP: formData.localIp,

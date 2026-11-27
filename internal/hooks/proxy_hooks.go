@@ -153,6 +153,12 @@ func registerProxyHooks(app core.App, cloudflareService *integration.CloudflareS
 			}
 
 			app.Logger().Info("ensureServerTunnels: done", "serverCount", len(servers))
+
+			// Repair fh_proxies.type for rows created before the proxy form sent
+			// it, then re-push each affected cloudflare integration once.
+			backfillProxyTypes(app, func(ctx context.Context, integrationID string) error {
+				return cloudflareService.SyncTunnelForProxy(ctx, integrationID)
+			})
 		}()
 		return e.Next()
 	})
