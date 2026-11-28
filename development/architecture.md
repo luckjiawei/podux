@@ -57,6 +57,17 @@ sequenceDiagram
 
 Standard server/proxy CRUD primarily uses the PocketBase SDK. Server lists, dashboard data, imports, settings, and runtime controls use custom APIs. After a successful `fh_proxies` update, a hook calls `ReloadFrpc` if the owning server is running.
 
+### Import API Contract
+
+`/api/import/preview` and `/api/import/execute` accept exactly one source: `tomlContent` (the existing frpc TOML flow) or `linkContent` (a Frpc-Desktop share link). Supplying both, neither, an oversized body (over 1 MiB), or a link over 64 KiB is rejected with HTTP 400 before any write.
+
+- Share links use the format produced by `frpc-desktop/src/utils/configLink.ts`: `frp://` followed by standard Base64-encoded JSON with server-level fields (`multiuser`, `user`, `serverAddr`, `serverPort`, `auth`, `transport.protocol`, `transport.tls`, `metadatas`). Proxies are never included; empty TLS certificate paths are valid and preserved.
+- Unknown top-level link fields are ignored and returned in `warnings` by name only. Error messages never echo source content, so tokens are not exposed.
+- `[[visitors]]` tables in TOML are rejected explicitly before persistence. TOML syntax errors report line and column without printing source lines.
+- Proxy choices distinguish an omitted `proxies` field (import all proxies) from an explicit `[]` (import none); entries with `import: false` stay skipped.
+- Execution reuses one transaction for server and proxies and returns `result.serverId`, including when an existing `serverAddr` + `serverPort` duplicate is kept or overwritten. Proxy writes only contain `tcp`/`udp`/`http`/`https` entries from the selected source.
+
+
 ### Startup Flow and Background Tasks
 
 1. Go `init` loads `migrations`; `main` registers the migrate command and wires dependencies.

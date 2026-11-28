@@ -7,6 +7,7 @@ export interface ImportServerInfo {
   name: string;
   serverAddr: string;
   serverPort: number;
+  user: string;
   auth: Record<string, unknown>;
   log: Record<string, unknown>;
   transport: Record<string, unknown>;
@@ -31,6 +32,7 @@ export interface ImportProxyInfo {
 export interface ImportPreview {
   server: ImportServerInfo;
   proxies: ImportProxyInfo[];
+  warnings: string[];
 }
 
 export interface ProxySelection {
@@ -41,18 +43,23 @@ export interface ProxySelection {
 
 export interface ImportResult {
   serverImported: boolean;
+  serverId: string;
   proxiesImported: number;
   proxiesSkipped: number;
 }
 
+export type ImportSourceMode = "toml" | "link";
 export type ImportStep = 1 | 2 | 3;
 
 export function useImport() {
   const { t } = useTranslation();
 
   const [step, setStep] = useState<ImportStep>(1);
-  const [tomlContent, setTomlContent] = useState("");
+  const [sourceMode, setSourceModeState] = useState<ImportSourceMode>("toml");
+  const [tomlContent, setTomlContentState] = useState("");
+  const [linkContent, setLinkContentState] = useState("");
   const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [serverName, setServerName] = useState("");
   const [importServer, setImportServer] = useState(true);
   const [overwriteServer, setOverwriteServer] = useState(false);
@@ -62,40 +69,84 @@ export function useImport() {
   const [parseError, setParseError] = useState<string | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
 
-  const handleFileUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const content = event.target?.result as string;
-      if (typeof content === "string") {
-        setTomlContent(content);
-        setParseError(null);
-      }
-    };
-    reader.readAsText(file);
-    e.target.value = "";
+  const clearStalePreview = useCallback(() => {
+    setPreview(null);
+    setWarnings([]);
+    setParseError(null);
+    setProxySelections([]);
+    setServerName("");
   }, []);
 
+  const setSourceMode = useCallback(
+    (mode: ImportSourceMode) => {
+      setSourceModeState(mode);
+      clearStalePreview();
+      setStep(1);
+    },
+    [clearStalePreview],
+  );
+
+  const setTomlContent = useCallback(
+    (value: string) => {
+      setTomlContentState(value);
+      clearStalePreview();
+    },
+    [clearStalePreview],
+  );
+
+  const setLinkContent = useCallback(
+    (value: string) => {
+      setLinkContentState(value);
+      clearStalePreview();
+    },
+    [clearStalePreview],
+  );
+
+  const handleFileUpload = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        const content = event.target?.result as string;
+        if (typeof content === "string") {
+          setSourceModeState("toml");
+          setTomlContentState(content);
+          clearStalePreview();
+        }
+      };
+      reader.readAsText(file);
+      e.target.value = "";
+    },
+    [clearStalePreview],
+  );
+
   const handleParse = useCallback(async () => {
-    if (!tomlContent.trim()) {
-      setParseError(t("import.errorEmptyContent"));
+    const content = sourceMode === "link" ? linkContent : tomlContent;
+    if (!content.trim()) {
+      setParseError(
+        sourceMode === "link" ? t("import.errorEmptyLink") : t("import.errorEmptyContent"),
+      );
       return;
     }
     setParsing(true);
     setParseError(null);
     try {
-      const res = await apiPost("/api/import/preview", { tomlContent });
+      const body =
+        sourceMode === "link" ? { linkContent } : { tomlContent };
+      const res = await apiPost("/api/import/preview", body);
       const data = await res.json();
       if (!res.ok) {
         setParseError(data.error || t("import.errorParseFailed"));
         return;
       }
-      setPreview(data as ImportPreview);
+      const nextPreview = data as ImportPreview;
+      setPreview(nextPreview);
+      setWarnings(nextPreview.warnings ?? []);
       // Initialize server name from preview
-      setServerName(data.server.name);
+      setServerName(nextPreview.server.name);
       // Initialize proxy selections – import all by default
-      const selections: ProxySelection[] = (data.proxies as ImportProxyInfo[]).map((p) => ({
+      const selections: ProxySelection[] = nextPreview.proxies.map((p) => ({
         name: p.name,
         import: true,
         overwrite: false,
@@ -107,7 +158,7 @@ export function useImport() {
     } finally {
       setParsing(false);
     }
-  }, [tomlContent, t]);
+  }, [sourceMode, linkContent, tomlContent, t]);
 
   const updateProxySelection = useCallback(
     (name: string, field: "import" | "overwrite", value: boolean) => {
@@ -126,8 +177,9 @@ export function useImport() {
     if (!preview) return;
     setImporting(true);
     try {
+      const source = sourceMode === "link" ? { linkContent } : { tomlContent };
       const res = await apiPost("/api/import/execute", {
-        tomlContent,
+        ...source,
         serverName,
         importServer,
         overwriteServer,
@@ -146,12 +198,25 @@ export function useImport() {
     } finally {
       setImporting(false);
     }
-  }, [preview, tomlContent, serverName, importServer, overwriteServer, proxySelections, t]);
+  }, [
+    preview,
+    sourceMode,
+    linkContent,
+    tomlContent,
+    serverName,
+    importServer,
+    overwriteServer,
+    proxySelections,
+    t,
+  ]);
 
   const handleReset = useCallback(() => {
     setStep(1);
-    setTomlContent("");
+    setSourceModeState("toml");
+    setTomlContentState("");
+    setLinkContentState("");
     setPreview(null);
+    setWarnings([]);
     setServerName("");
     setImportServer(true);
     setOverwriteServer(false);
@@ -169,9 +234,14 @@ export function useImport() {
 
   return {
     step,
+    sourceMode,
+    setSourceMode,
     tomlContent,
     setTomlContent,
+    linkContent,
+    setLinkContent,
     preview,
+    warnings,
     serverName,
     setServerName,
     importServer,

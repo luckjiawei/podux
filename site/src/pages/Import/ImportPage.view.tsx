@@ -17,6 +17,7 @@ import {
 import { Icon } from "@iconify/react";
 import { motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
+import { useNavigate } from "react-router-dom";
 import { PageHeader } from "../../components/PageHeader";
 import type { useImport } from "./useImport";
 
@@ -90,57 +91,114 @@ function StepIndicator({ current }: { current: number }) {
 // Step 1: Input TOML
 // ────────────────────────────────────────────────────────────
 function Step1({
-                 tomlContent,
-                 setTomlContent,
-                 parseError,
-                 parsing,
-                 handleFileUpload,
-                 handleParse,
-               }: Pick<
+  sourceMode,
+  setSourceMode,
+  tomlContent,
+  setTomlContent,
+  linkContent,
+  setLinkContent,
+  parseError,
+  parsing,
+  handleFileUpload,
+  handleParse,
+}: Pick<
   ImportViewProps,
-  "tomlContent" | "setTomlContent" | "parseError" | "parsing" | "handleFileUpload" | "handleParse"
+  | "sourceMode"
+  | "setSourceMode"
+  | "tomlContent"
+  | "setTomlContent"
+  | "linkContent"
+  | "setLinkContent"
+  | "parseError"
+  | "parsing"
+  | "handleFileUpload"
+  | "handleParse"
 >) {
   const { t } = useTranslation();
+  const contentEmpty = sourceMode === "link" ? !linkContent.trim() : !tomlContent.trim();
+
   return (
     <Flex direction="column" gap="4">
-      <Flex justify="between" align="center">
-        <Text size="3" weight="bold">
-          {t("import.inputTomlTitle")}
-        </Text>
-        <Flex gap="2">
-          <input
-            type="file"
-            id="toml-file-input"
-            accept=".toml"
-            style={{ display: "none" }}
-            onChange={handleFileUpload}
-          />
-          <Button
-            variant="soft"
-            size="2"
-            onClick={() => document.getElementById("toml-file-input")?.click()}
-          >
-            <Icon icon="lucide:upload" width="14" height="14" />
-            {t("import.uploadFile")}
-          </Button>
-        </Flex>
-      </Flex>
+      <Tabs.Root value={sourceMode} onValueChange={(value) => setSourceMode(value as "toml" | "link")}>
+        <Tabs.List>
+          <Tabs.Trigger value="toml">
+            <Icon icon="lucide:file-code" width="14" height="14" />
+            {t("import.sourceToml")}
+          </Tabs.Trigger>
+          <Tabs.Trigger value="link">
+            <Icon icon="lucide:link" width="14" height="14" />
+            {t("import.sourceLink")}
+          </Tabs.Trigger>
+        </Tabs.List>
 
-      <Text size="2" color="gray">
-        {t("import.inputTomlDesc")}
-      </Text>
+        <Box pt="3">
+          <Tabs.Content value="toml">
+            <Flex direction="column" gap="4">
+              <Flex justify="between" align="center">
+                <Text size="3" weight="bold">
+                  {t("import.inputTomlTitle")}
+                </Text>
+                <Flex gap="2">
+                  <input
+                    type="file"
+                    id="toml-file-input"
+                    accept=".toml"
+                    style={{ display: "none" }}
+                    onChange={handleFileUpload}
+                  />
+                  <Button
+                    variant="soft"
+                    size="2"
+                    onClick={() => document.getElementById("toml-file-input")?.click()}
+                  >
+                    <Icon icon="lucide:upload" width="14" height="14" />
+                    {t("import.uploadFile")}
+                  </Button>
+                </Flex>
+              </Flex>
 
-      <TextArea
-        size="2"
-        placeholder={t("import.tomlPlaceholder")}
-        value={tomlContent}
-        onChange={(e) => setTomlContent(e.target.value)}
-        style={{
-          minHeight: 320,
-          fontFamily: "monospace",
-          fontSize: 13,
-        }}
-      />
+              <Text size="2" color="gray">
+                {t("import.inputTomlDesc")}
+              </Text>
+
+              <TextArea
+                size="2"
+                placeholder={t("import.tomlPlaceholder")}
+                value={tomlContent}
+                onChange={(e) => setTomlContent(e.target.value)}
+                style={{
+                  minHeight: 320,
+                  fontFamily: "monospace",
+                  fontSize: 13,
+                }}
+              />
+            </Flex>
+          </Tabs.Content>
+
+          <Tabs.Content value="link">
+            <Flex direction="column" gap="4">
+              <Text size="3" weight="bold">
+                {t("import.inputLinkTitle")}
+              </Text>
+              <Text size="2" color="gray">
+                {t("import.inputLinkDesc")}
+              </Text>
+              <TextArea
+                size="2"
+                placeholder={t("import.linkPlaceholder")}
+                value={linkContent}
+                onChange={(e) => setLinkContent(e.target.value)}
+                style={{
+                  minHeight: 320,
+                  fontFamily: "monospace",
+                  fontSize: 13,
+                  wordBreak: "break-all",
+                }}
+              />
+            </Flex>
+          </Tabs.Content>
+        </Box>
+      </Tabs.Root>
 
       {parseError && (
         <Callout.Root color="red" size="1">
@@ -152,7 +210,7 @@ function Step1({
       )}
 
       <Flex justify="end">
-        <Button size="2" onClick={handleParse} disabled={parsing || !tomlContent.trim()}>
+        <Button size="2" onClick={handleParse} disabled={parsing || contentEmpty}>
           {parsing ? (
             <Icon icon="lucide:loader-2" width="14" height="14" className="animate-spin" />
           ) : (
@@ -170,6 +228,8 @@ function Step1({
 // ────────────────────────────────────────────────────────────
 function Step2({
                  preview,
+                 warnings,
+                 sourceMode,
                  serverName,
                  setServerName,
                  importServer,
@@ -186,6 +246,8 @@ function Step2({
                }: Pick<
   ImportViewProps,
   | "preview"
+  | "warnings"
+  | "sourceMode"
   | "serverName"
   | "setServerName"
   | "importServer"
@@ -210,6 +272,24 @@ function Step2({
 
   return (
     <Flex direction="column" gap="5">
+      {warnings.length > 0 && (
+        <Callout.Root color="yellow" size="1">
+          <Callout.Icon>
+            <Icon icon="lucide:triangle-alert" width="14" height="14" />
+          </Callout.Icon>
+          <Callout.Text>
+            <Text size="1" weight="bold" as="div" mb="1">
+              {t("import.warnings")}
+            </Text>
+            {warnings.map((warning) => (
+              <Text size="1" as="div" key={warning}>
+                {warning}
+              </Text>
+            ))}
+          </Callout.Text>
+        </Callout.Root>
+      )}
+
       {/* ── Server Section ── */}
       <Card>
         <Flex direction="column" gap="3">
@@ -274,6 +354,14 @@ function Step2({
                     </Box>
                   </Flex>
                   <Flex gap="3">
+                    <Box style={{ flex: 1 }}>
+                      <Text size="1" color="gray" mb="1" as="div">
+                        {t("server.user")}
+                      </Text>
+                      <Text size="2" style={{ fontFamily: "monospace" }}>
+                        {preview.server.user || "—"}
+                      </Text>
+                    </Box>
                     <Box style={{ flex: 1 }}>
                       <Text size="1" color="gray" mb="1" as="div">
                         {t("import.authMethod")}
@@ -355,10 +443,36 @@ function Step2({
                       </Box>
                     ) : (<div></div>)}
                   </Flex>
+                  <Flex gap="3">
+                    <Box style={{ flex: 1 }}>
+                      <Text size="1" color="gray" mb="1" as="div">
+                        {t("import.certFile")}
+                      </Text>
+                      <Text size="2" style={{ fontFamily: "monospace", wordBreak: "break-all" }}>
+                        {(tls?.certFile as string) || "—"}
+                      </Text>
+                    </Box>
+                    <Box style={{ flex: 1 }}>
+                      <Text size="1" color="gray" mb="1" as="div">
+                        {t("import.keyFile")}
+                      </Text>
+                      <Text size="2" style={{ fontFamily: "monospace", wordBreak: "break-all" }}>
+                        {(tls?.keyFile as string) || "—"}
+                      </Text>
+                    </Box>
+                  </Flex>
+                  <Flex gap="3">
+                    <Box style={{ flex: 1 }}>
+                      <Text size="1" color="gray" mb="1" as="div">
+                        {t("import.trustedCaFile")}
+                      </Text>
+                      <Text size="2" style={{ fontFamily: "monospace", wordBreak: "break-all" }}>
+                        {(tls?.trustedCaFile as string) || "—"}
+                      </Text>
+                    </Box>
+                  </Flex>
                 </Flex>
               </Tabs.Content>
-
-              {/* Metadatas */}
               <Tabs.Content value="metadatas">
                 {Object.keys(preview.server.metadatas).length === 0 ? (
                   <Text size="2" color="gray" as="div" style={{ padding: "0.5rem 0" }}>
@@ -431,9 +545,14 @@ function Step2({
           <Separator size="4" />
 
           {preview.proxies.length === 0 ? (
-            <Text size="2" color="gray" align="center" as="div" style={{ padding: "1rem 0" }}>
-              {t("import.noProxies")}
-            </Text>
+            <Callout.Root color={sourceMode === "link" ? "blue" : "gray"} size="1">
+              <Callout.Icon>
+                <Icon icon="lucide:info" width="14" height="14" />
+              </Callout.Icon>
+              <Callout.Text>
+                {sourceMode === "link" ? t("import.linkOnlyHint") : t("import.noProxies")}
+              </Callout.Text>
+            </Callout.Root>
           ) : (
             <Table.Root variant="surface">
               <Table.Header>
@@ -566,9 +685,15 @@ function Step2({
 // ────────────────────────────────────────────────────────────
 // Step 3: Result
 // ────────────────────────────────────────────────────────────
-function Step3({ result, handleReset }: Pick<ImportViewProps, "result" | "handleReset">) {
+function Step3({
+  result,
+  sourceMode,
+  handleReset,
+}: Pick<ImportViewProps, "result" | "sourceMode" | "handleReset">) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   if (!result) return null;
+  const serverRoute = result.serverId ? `/servers/${result.serverId}` : "/servers";
   return (
     <Flex direction="column" align="center" gap="5" py="6">
       <Box
@@ -627,6 +752,15 @@ function Step3({ result, handleReset }: Pick<ImportViewProps, "result" | "handle
         </Flex>
       </Card>
 
+      {sourceMode === "link" && (
+        <Callout.Root color="blue" size="1" style={{ width: "100%", maxWidth: 520 }}>
+          <Callout.Icon>
+            <Icon icon="lucide:info" width="14" height="14" />
+          </Callout.Icon>
+          <Callout.Text>{t("import.linkOnlySuccess")}</Callout.Text>
+        </Callout.Root>
+      )}
+
       <Flex gap="3">
         <Button variant="soft" size="2" onClick={handleReset}>
           <Icon icon="lucide:plus" width="14" height="14" />
@@ -634,14 +768,16 @@ function Step3({ result, handleReset }: Pick<ImportViewProps, "result" | "handle
         </Button>
         <Button
           size="2"
-          onClick={() => (window.location.href = "/servers")}
+          onClick={() => navigate(serverRoute)}
           style={{
             background: "linear-gradient(135deg, var(--accent-9) 0%, var(--accent-10) 100%)",
             color: "white",
           }}
         >
           <Icon icon="lucide:server" width="14" height="14" />
-          {t("import.viewServers")}
+          {sourceMode === "link" && result.serverId
+            ? t("import.configureProxies")
+            : t("import.viewServers")}
         </Button>
       </Flex>
     </Flex>
@@ -674,8 +810,12 @@ export function ImportPageView(props: ImportViewProps) {
 
             {step === 1 && (
               <Step1
+                sourceMode={props.sourceMode}
+                setSourceMode={props.setSourceMode}
                 tomlContent={props.tomlContent}
                 setTomlContent={props.setTomlContent}
+                linkContent={props.linkContent}
+                setLinkContent={props.setLinkContent}
                 parseError={props.parseError}
                 parsing={props.parsing}
                 handleFileUpload={props.handleFileUpload}
@@ -686,6 +826,8 @@ export function ImportPageView(props: ImportViewProps) {
             {step === 2 && (
               <Step2
                 preview={props.preview}
+                warnings={props.warnings}
+                sourceMode={props.sourceMode}
                 serverName={props.serverName}
                 setServerName={props.setServerName}
                 importServer={props.importServer}
@@ -702,7 +844,13 @@ export function ImportPageView(props: ImportViewProps) {
               />
             )}
 
-            {step === 3 && <Step3 result={props.result} handleReset={props.handleReset} />}
+            {step === 3 && (
+              <Step3
+                result={props.result}
+                sourceMode={props.sourceMode}
+                handleReset={props.handleReset}
+              />
+            )}
           </Box>
         </Card>
       </motion.div>
