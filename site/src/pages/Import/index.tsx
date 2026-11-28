@@ -1,9 +1,9 @@
 import { useState, useEffect } from "react";
-import { useImport } from "./useImport";
+import { useImport, type ImportSourceMode } from "./useImport";
 import { ImportPageView } from "./ImportPage.view";
 
-export function ImportPage() {
-  const importState = useImport();
+export function ImportPage({ mode = "toml" }: { mode?: ImportSourceMode }) {
+  const importState = useImport(mode);
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {

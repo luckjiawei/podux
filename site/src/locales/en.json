@@ -94,6 +94,12 @@
     "qaSettingsDesc": "App preferences & profile"
   },
   "server": {
+    "createTitle": "Create",
+    "createDescription": "Create a server using the form, TOML configuration or a share link.",
+    "createMethod": "Creation method",
+    "createManual": "Use form",
+    "createToml": "Import TOML",
+    "createLink": "Paste link",
     "title": "Servers",
     "addServer": "Add Server",
     "addServerDesc": "Add a new FRP server connection",

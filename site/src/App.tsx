@@ -22,7 +22,7 @@ const NotFoundPage = lazy(() =>
 const ServerDetailPage = lazy(() =>
   import("./pages/ServerDetail").then((m) => ({ default: m.ServerDetailPage }))
 );
-const ImportPage = lazy(() => import("./pages/Import").then((m) => ({ default: m.ImportPage })));
+const CreateServerPage = lazy(() => import("./pages/Servers/CreateServerPage").then((m) => ({ default: m.CreateServerPage })));
 const ProxyFormPage = lazy(() =>
   import("./pages/Proxies/ProxyFormPage").then((m) => ({ default: m.ProxyFormPage }))
 );
@@ -77,12 +77,12 @@ function App() {
             <Route path="/proxies/new" element={<ProxyFormPage />} />
             <Route path="/proxies/:id/edit" element={<ProxyFormPage />} />
             <Route path="/servers" element={<ServersPage />} />
-            <Route path="/servers/new" element={<ServerFormPage />} />
+            <Route path="/servers/new" element={<CreateServerPage />} />
             <Route path="/servers/:id/edit" element={<ServerFormPage />} />
             <Route path="/servers/:id" element={<ServerDetailPage />} />
             <Route path="/servers/:id/logs" element={<ServerLogPage />} />
             <Route path="/settings" element={<SettingsPage />} />
-            <Route path="/import" element={<ImportPage />} />
+            <Route path="/import" element={<Navigate to="/servers/new?mode=toml" replace />} />
             <Route path="/integrations" element={<IntegrationsPage />} />
             <Route path="/integrations/new" element={<IntegrationFormPage />} />
             <Route path="/integrations/:id/edit" element={<IntegrationFormPage />} />

@@ -23,6 +23,7 @@ import { RadioCardGroup } from "../../../components/RadioCardGroup";
 import { type ServerFormData } from "./useServerForm";
 
 interface ServerFormPageViewProps {
+  embedded?: boolean;
   isEditing: boolean;
   formData: ServerFormData;
   errors: Record<string, string>;
@@ -43,6 +44,7 @@ interface ServerFormPageViewProps {
 }
 
 export function ServerFormPageView({
+  embedded = false,
   isEditing,
   formData,
   errors,
@@ -96,11 +98,11 @@ export function ServerFormPageView({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-5 overflow-hidden">
-      <PageHeader
+      {!embedded && <PageHeader
         title={isEditing ? t("server.editServer") : t("server.addServer")}
         description={isEditing ? t("server.updateServerDesc") : t("server.addServerDesc")}
         visible={mounted}
-      />
+      />}
 
       <motion.div
         initial={{ opacity: 0, y: 16 }}

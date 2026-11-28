@@ -179,13 +179,9 @@ export function ServersView({
                     />
                     {t("server.refresh")}
                   </Button>
-                  <Button variant="soft" color="gray" onClick={() => navigate("/import")}>
-                    <Icon icon="lucide:file-input" width="16" height="16" />
-                    {t("import.title")}
-                  </Button>
                   <Button onClick={() => navigate("/servers/new")}>
                     <Icon icon="lucide:plus" width="14" height="14" />
-                    {t("server.addServer")}
+                    {t("server.createTitle")}
                   </Button>
                 </Flex>
               </Flex>

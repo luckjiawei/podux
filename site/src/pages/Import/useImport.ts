@@ -51,11 +51,11 @@ export interface ImportResult {
 export type ImportSourceMode = "toml" | "link";
 export type ImportStep = 1 | 2 | 3;
 
-export function useImport() {
+export function useImport(initialMode: ImportSourceMode = "toml") {
   const { t } = useTranslation();
 
   const [step, setStep] = useState<ImportStep>(1);
-  const [sourceMode, setSourceModeState] = useState<ImportSourceMode>("toml");
+  const [sourceMode, setSourceModeState] = useState<ImportSourceMode>(initialMode);
   const [tomlContent, setTomlContentState] = useState("");
   const [linkContent, setLinkContentState] = useState("");
   const [preview, setPreview] = useState<ImportPreview | null>(null);
@@ -76,15 +76,6 @@ export function useImport() {
     setProxySelections([]);
     setServerName("");
   }, []);
-
-  const setSourceMode = useCallback(
-    (mode: ImportSourceMode) => {
-      setSourceModeState(mode);
-      clearStalePreview();
-      setStep(1);
-    },
-    [clearStalePreview],
-  );
 
   const setTomlContent = useCallback(
     (value: string) => {
@@ -212,7 +203,7 @@ export function useImport() {
 
   const handleReset = useCallback(() => {
     setStep(1);
-    setSourceModeState("toml");
+    setSourceModeState(initialMode);
     setTomlContentState("");
     setLinkContentState("");
     setPreview(null);
@@ -223,7 +214,7 @@ export function useImport() {
     setProxySelections([]);
     setParseError(null);
     setResult(null);
-  }, []);
+  }, [initialMode]);
 
   const goBack = useCallback(() => {
     setStep((prev) => (prev > 1 ? ((prev - 1) as ImportStep) : prev));
@@ -235,7 +226,6 @@ export function useImport() {
   return {
     step,
     sourceMode,
-    setSourceMode,
     tomlContent,
     setTomlContent,
     linkContent,

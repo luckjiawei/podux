@@ -94,6 +94,12 @@
     "qaSettingsDesc": "应用设置与个人资料"
   },
   "server": {
+    "createTitle": "新建",
+    "createDescription": "通过页面表单、TOML 配置或分享链接创建服务器。",
+    "createMethod": "创建方式",
+    "createManual": "页面创建",
+    "createToml": "导入 TOML",
+    "createLink": "粘贴链接",
     "title": "服务器",
     "addServer": "添加服务器",
     "addServerDesc": "添加一个新的 FRP 服务器连接",

@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { useServerForm } from "./useServerForm";
 import { ServerFormPageView } from "./ServerFormPage.view";
 
-export function ServerFormPage() {
+export function ServerFormPage({ embedded = false }: { embedded?: boolean }) {
   const form = useServerForm();
   const [mounted, setMounted] = useState(false);
 
@@ -13,6 +13,7 @@ export function ServerFormPage() {
 
   return (
     <ServerFormPageView
+      embedded={embedded}
       isEditing={form.isEditing}
       formData={form.formData}
       errors={form.errors}
