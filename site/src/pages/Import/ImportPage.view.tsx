@@ -19,72 +19,9 @@ import { motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import type { useImport } from "./useImport";
+import { WizardSteps } from "../../components/WizardSteps";
 
 type ImportViewProps = ReturnType<typeof useImport> & { visible: boolean };
-
-// ────────────────────────────────────────────────────────────
-// Step indicator
-// ────────────────────────────────────────────────────────────
-function StepIndicator({ current }: { current: number }) {
-  const { t } = useTranslation();
-  const steps = [
-    { label: t("import.step1Label"), icon: "lucide:file-text" },
-    { label: t("import.step2Label"), icon: "lucide:eye" },
-    { label: t("import.step3Label"), icon: "lucide:check-circle" },
-  ];
-  return (
-    <Flex align="center" gap="0" mb="6">
-      {steps.map((s, i) => {
-        const idx = i + 1;
-        const done = current > idx;
-        const active = current === idx;
-        return (
-          <Flex key={idx} align="center" style={{ flex: 1 }}>
-            <Flex direction="column" align="center" gap="1" style={{ flex: 1 }}>
-              <Box
-                style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: "50%",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  background: done
-                    ? "var(--green-9)"
-                    : active
-                      ? "var(--accent-9)"
-                      : "var(--gray-4)",
-                  color: done || active ? "white" : "var(--gray-9)",
-                  transition: "background 0.3s",
-                }}
-              >
-                {done ? (
-                  <Icon icon="lucide:check" width="16" height="16" />
-                ) : (
-                  <Icon icon={s.icon} width="16" height="16" />
-                )}
-              </Box>
-              <Text size="1" color={active ? "blue" : "gray"} weight={active ? "bold" : "regular"}>
-                {s.label}
-              </Text>
-            </Flex>
-            {i < steps.length - 1 && (
-              <Box
-                style={{
-                  height: 2,
-                  flex: 1,
-                  background: done ? "var(--green-9)" : "var(--gray-4)",
-                  marginBottom: 20,
-                  transition: "background 0.3s",
-                }}
-              />
-            )}
-          </Flex>
-        );
-      })}
-    </Flex>
-  );
-}
 
 // ────────────────────────────────────────────────────────────
 // Step 1: Input TOML
@@ -773,6 +710,13 @@ function Step3({
 // ────────────────────────────────────────────────────────────
 export function ImportPageView(props: ImportViewProps) {
   const { step, visible } = props;
+  const { t } = useTranslation();
+  const steps = [
+    { label: t("server.stepChooseMethod"), icon: "lucide:layout-grid" },
+    { label: t("import.step1Label"), icon: "lucide:file-text" },
+    { label: t("import.step2Label"), icon: "lucide:eye" },
+    { label: t("import.step3Label"), icon: "lucide:check-circle" },
+  ];
 
   return (
     <Flex direction="column" gap="5" className="flex flex-1 flex-col">
@@ -783,7 +727,9 @@ export function ImportPageView(props: ImportViewProps) {
       >
         <Card>
           <Box p="2">
-            <StepIndicator current={step} />
+            <Box mb="6">
+              <WizardSteps steps={steps} current={step + 1} />
+            </Box>
 
             {step === 1 && (
               <Step1
