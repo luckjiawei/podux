@@ -260,7 +260,7 @@ export function SetupView({
               whileTap={{ scale: 0.98 }}
               className="w-full"
             >
-              <Button size="3" type="submit" className="!w-full cursor-pointer">
+              <Button size="3" type="submit" disabled={loading} className="!w-full cursor-pointer">
                 <Icon icon="lucide:check-circle" />
                 {t("setup.complete", "Complete Setup")}
               </Button>

@@ -1,15 +1,36 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { useSystemStore } from "../../stores/systemStore";
 import { apiPost } from "../../lib/api";
 import { useLanguage } from "../../contexts/LanguageContext";
+import {
+  applySetupSuccess,
+  createSetupSubmitter,
+  type SetupInitializeInput,
+} from "../../lib/setupSubmission";
+
+async function requestInitialize(input: SetupInitializeInput): Promise<void> {
+  const response = await apiPost("/api/system/initialize", {
+    email: input.email,
+    password: input.password,
+    language: input.language,
+  });
+
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    throw new Error(
+      typeof data.error === "string" && data.error ? data.error : "initialize_failed",
+    );
+  }
+}
 
 export function useSetup() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { checkInitialized } = useSystemStore();
+  const { checkInitialized, setSettings } = useSystemStore();
   const { language, setLanguage } = useLanguage();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -17,10 +38,14 @@ export function useSetup() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(true);
+  const submitter = useMemo(() => createSetupSubmitter(requestInitialize), []);
 
   useEffect(() => {
+    let cancelled = false;
+
     checkInitialized()
       .then((initialized) => {
+        if (cancelled) return;
         if (initialized) {
           navigate("/", { replace: true });
         } else {
@@ -28,9 +53,13 @@ export function useSetup() {
         }
       })
       .catch(() => {
-        setChecking(false);
+        if (!cancelled) setChecking(false);
       });
-  }, []);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [checkInitialized, navigate]);
 
   const handleLanguageChange = (lang: "en" | "zh") => {
     setLanguage(lang);
@@ -72,37 +101,27 @@ export function useSetup() {
 
     setLoading(true);
 
-    try {
-      // Call backend API to initialize system (creates admin user and settings in transaction)
-      const response = await apiPost("/api/system/initialize", {
-        email: email,
-        password: password,
-        language: language,
-      });
+    const outcome = await submitter.submit({ email, password, language });
 
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error || "Failed to initialize system");
-      }
-
-      console.log("System initialized:", data);
-
+    if (outcome.status === "success") {
       toast.success(t("setup.success", "System initialized successfully! Please login."));
-
-      // Redirect to login page
-      setTimeout(() => {
-        navigate("/login");
-      }, 1500);
-    } catch (err: any) {
-      console.error("Setup error:", err);
-      setError(
-        err.message ||
-          t("setup.error.setupFailed", "Failed to initialize system. Please try again.")
-      );
-    } finally {
-      setLoading(false);
+      applySetupSuccess({ language, setSettings, navigate });
+      return;
     }
+
+    if (outcome.status === "ignored") {
+      return;
+    }
+
+    const message =
+      outcome.error instanceof Error &&
+      outcome.error.message &&
+      outcome.error.message !== "initialize_failed"
+        ? outcome.error.message
+        : t("setup.error.setupFailed", "Failed to initialize system. Please try again.");
+
+    setError(message);
+    setLoading(false);
   };
 
   return {
