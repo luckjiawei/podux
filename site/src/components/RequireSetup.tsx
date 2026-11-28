@@ -2,7 +2,7 @@ import { Navigate, useLocation } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { Loading } from "./Loading";
 import { useSystemStore } from "../stores/systemStore";
-import { isKnownInitialized } from "../lib/setupSubmission";
+import { isKnownInitialized, requiresInitializationCheck } from "../lib/setupSubmission";
 
 interface RequireSetupProps {
   children: React.ReactNode;
@@ -10,22 +10,31 @@ interface RequireSetupProps {
 
 /**
  * Route guard component
- * Check if system has been initialized by checking the settings table
- * If not initialized, redirect to setup page
+ * Ask the server whether the system has been initialized and redirect to the
+ * setup page when it has not.
+ *
+ * Only an initialization completed in this tab may skip that request. The
+ * persisted `settings.initialized` flag is intentionally not authoritative:
+ * it survives a server-side database reset, and trusting it would strand the
+ * user on the login page with no way back to /setup.
  */
 export function RequireSetup({ children }: RequireSetupProps) {
   const location = useLocation();
-  const { checkInitialized, settings } = useSystemStore();
+  const { checkInitialized, settings, sessionInitialized } = useSystemStore();
   const storedInitialized = isKnownInitialized(settings);
+  const mustCheck = requiresInitializationCheck({
+    sessionInitialized,
+    persistedInitialized: storedInitialized,
+  });
   const [isInitialized, setIsInitialized] = useState<boolean | null>(
-    storedInitialized ? true : null,
+    sessionInitialized ? true : null,
   );
-  const [isLoading, setIsLoading] = useState(!storedInitialized);
+  const [isLoading, setIsLoading] = useState(mustCheck);
 
   useEffect(() => {
     // A setup completed in this session is authoritative: skip the extra
     // network round trip so a slow or stale check cannot bounce back to setup.
-    if (storedInitialized) return;
+    if (!mustCheck) return;
 
     let cancelled = false;
 
@@ -43,9 +52,9 @@ export function RequireSetup({ children }: RequireSetupProps) {
     return () => {
       cancelled = true;
     };
-  }, [checkInitialized, storedInitialized]);
+  }, [checkInitialized, mustCheck]);
 
-  if (storedInitialized) {
+  if (!mustCheck) {
     return <>{children}</>;
   }
 

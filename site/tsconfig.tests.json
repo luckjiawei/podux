@@ -10,7 +10,7 @@
     "skipLibCheck": true,
     "noEmit": false,
     "rootDir": ".",
-    "outDir": "node_modules/.tmp/tests"
+    "outDir": ".tmp/tests"
   },
   "include": ["tests/**/*.ts", "src/lib/language.ts", "src/lib/setupSubmission.ts"]
 }

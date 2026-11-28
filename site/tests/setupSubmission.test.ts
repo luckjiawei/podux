@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   createSetupSubmitter,
   isKnownInitialized,
+  requiresInitializationCheck,
   applySetupSuccess,
   type SetupInitializeInput,
 } from "../src/lib/setupSubmission";
@@ -74,7 +75,7 @@ test("success locks the submission until the hook is recreated", async () => {
   assert.equal(calls, 2);
 });
 
-test("success records initialized settings before navigating", async () => {
+test("success records initialized settings and the session marker before navigating", async () => {
   const events: string[] = [];
   const startedAt = Date.now();
 
@@ -83,16 +84,43 @@ test("success records initialized settings before navigating", async () => {
     setSettings: (settings) => {
       events.push(`settings:${settings.initialized}:${settings.defaultLanguage}`);
     },
+    markSessionInitialized: () => {
+      events.push("session:true");
+    },
     navigate: (path, options) => {
       events.push(`navigate:${path}:${options.replace}`);
     },
   });
 
-  assert.deepEqual(events, ["settings:true:zh", "navigate:/login:true"]);
+  assert.deepEqual(events, ["settings:true:zh", "session:true", "navigate:/login:true"]);
   assert.ok(Date.now() - startedAt < 300, "navigation must not wait for a network round trip");
 });
 
-test("known initialized settings keep the login route from bouncing to setup", () => {
+test("a persisted initialized flag alone does not skip the server check", () => {
+  // Regression: the flag lives in localStorage and survives a server-side
+  // database reset, so a fresh tab must still ask the server.
+  assert.equal(
+    requiresInitializationCheck({ sessionInitialized: false, persistedInitialized: true }),
+    true,
+  );
+  assert.equal(
+    requiresInitializationCheck({ sessionInitialized: false, persistedInitialized: false }),
+    true,
+  );
+});
+
+test("setup completed in this session skips the extra server round trip", () => {
+  assert.equal(
+    requiresInitializationCheck({ sessionInitialized: true, persistedInitialized: false }),
+    false,
+  );
+  assert.equal(
+    requiresInitializationCheck({ sessionInitialized: true, persistedInitialized: true }),
+    false,
+  );
+});
+
+test("known initialized settings describe the profile, not the guard decision", () => {
   assert.equal(isKnownInitialized({ initialized: true }), true);
   assert.equal(isKnownInitialized({ initialized: false }), false);
   assert.equal(isKnownInitialized(null), false);

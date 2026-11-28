@@ -31,6 +31,8 @@ Thumbs.db
 /bin/
 /dist/
 /pb_public/
+# Compiled frontend tests (node:test)
+/site/.tmp/
 podux
 podux.exe
 

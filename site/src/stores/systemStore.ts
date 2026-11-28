@@ -11,11 +11,17 @@ interface SystemStore {
   settings: SystemSettings | null;
   isLoading: boolean;
   error: string | null;
+  /**
+   * Set only when setup completed in this tab. Never persisted: a reload must
+   * re-check the server because its database may have been reset since.
+   */
+  sessionInitialized: boolean;
 
   // Actions
   checkInitialized: () => Promise<boolean>;
   getSettings: () => Promise<void>;
   setSettings: (settings: SystemSettings) => void;
+  markSessionInitialized: () => void;
   clearSettings: () => void;
 }
 
@@ -25,6 +31,7 @@ export const useSystemStore = create<SystemStore>()(
       settings: null,
       isLoading: false,
       error: null,
+      sessionInitialized: false,
 
       checkInitialized: async () => {
         set({ isLoading: true, error: null });
@@ -70,6 +77,10 @@ export const useSystemStore = create<SystemStore>()(
 
       setSettings: (settings) => {
         set({ settings });
+      },
+
+      markSessionInitialized: () => {
+        set({ sessionInitialized: true });
       },
 
       clearSettings: () => {

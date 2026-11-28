@@ -30,7 +30,7 @@ async function requestInitialize(input: SetupInitializeInput): Promise<void> {
 export function useSetup() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { checkInitialized, setSettings } = useSystemStore();
+  const { checkInitialized, setSettings, markSessionInitialized } = useSystemStore();
   const { language, setLanguage } = useLanguage();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -105,7 +105,7 @@ export function useSetup() {
 
     if (outcome.status === "success") {
       toast.success(t("setup.success", "System initialized successfully! Please login."));
-      applySetupSuccess({ language, setSettings, navigate });
+      applySetupSuccess({ language, setSettings, markSessionInitialized, navigate });
       return;
     }
 

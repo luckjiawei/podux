@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 const siteDir = dirname(dirname(fileURLToPath(import.meta.url)));
-const outDir = join(siteDir, "node_modules", ".tmp", "tests");
+// Node's test runner ignores paths inside node_modules, so the compiled tests
+// live in <site>/.tmp/tests (git-ignored) instead.
+const outDir = join(siteDir, ".tmp", "tests");
 
 rmSync(outDir, { recursive: true, force: true });
 execFileSync(join(siteDir, "node_modules", ".bin", "tsc"), ["-p", "tsconfig.tests.json"], {
@@ -17,7 +19,18 @@ execFileSync(join(siteDir, "node_modules", ".bin", "tsc"), ["-p", "tsconfig.test
 mkdirSync(outDir, { recursive: true });
 writeFileSync(join(outDir, "package.json"), '{"type":"commonjs"}\n');
 
-execFileSync(process.execPath, ["--test", join(outDir, "tests")], {
+// Directory arguments are not expanded by every Node version, so list the
+// compiled test files explicitly.
+const testDir = join(outDir, "tests");
+const testFiles = readdirSync(testDir)
+  .filter((name) => name.endsWith(".test.js"))
+  .map((name) => join(testDir, name));
+
+if (testFiles.length === 0) {
+  throw new Error(`no compiled tests found in ${testDir}`);
+}
+
+execFileSync(process.execPath, ["--test", ...testFiles], {
   cwd: siteDir,
   stdio: "inherit",
 });
