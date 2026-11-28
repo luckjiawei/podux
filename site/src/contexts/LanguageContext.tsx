@@ -1,22 +1,17 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-
-type Language = "en" | "zh";
-
-const USER_LANG_KEY = "user-language";
+import {
+  clearStoredLanguage,
+  persistLanguage,
+  readStoredLanguage,
+  resolveBrowserLanguage,
+  type Language,
+} from "../lib/language";
 
 function getBrowserLanguage(): Language {
-  const lang = navigator.language || "en";
-  return lang.startsWith("zh") ? "zh" : "en";
-}
-
-function readUserLanguage(): Language | null {
-  try {
-    const val = localStorage.getItem(USER_LANG_KEY);
-    if (val === "en" || val === "zh") return val;
-  } catch {}
-  return null;
+  if (typeof navigator === "undefined") return "en";
+  return resolveBrowserLanguage(navigator.languages, navigator.language);
 }
 
 interface LanguageContextType {
@@ -30,17 +25,15 @@ const LanguageContext = createContext<LanguageContextType | undefined>(undefined
 
 export const LanguageProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { i18n } = useTranslation();
-  const [userLanguage, setUserLanguageState] = useState<Language | null>(readUserLanguage);
+  const [userLanguage, setUserLanguageState] = useState<Language | null>(readStoredLanguage);
 
   const setUserLanguage = useCallback((lang: Language | null) => {
     setUserLanguageState(lang);
-    try {
-      if (lang === null) {
-        localStorage.removeItem(USER_LANG_KEY);
-      } else {
-        localStorage.setItem(USER_LANG_KEY, lang);
-      }
-    } catch {}
+    if (lang === null) {
+      clearStoredLanguage();
+    } else {
+      persistLanguage(lang);
+    }
   }, []);
 
   const language: Language = userLanguage ?? getBrowserLanguage();

@@ -2,14 +2,7 @@ import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import en from "./locales/en.json";
 import zh from "./locales/zh.json";
-
-let initialLanguage = "en";
-try {
-  const userLang = localStorage.getItem("user-language");
-  if (userLang === "en" || userLang === "zh") {
-    initialLanguage = userLang;
-  }
-} catch {}
+import { resolveInitialLanguage } from "./lib/language";
 
 i18n.use(initReactI18next).init({
   resources: {
@@ -20,7 +13,7 @@ i18n.use(initReactI18next).init({
       translation: zh,
     },
   },
-  lng: initialLanguage,
+  lng: resolveInitialLanguage(),
   fallbackLng: "en",
   interpolation: {
     escapeValue: false,

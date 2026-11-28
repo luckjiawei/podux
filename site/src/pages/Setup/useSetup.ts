@@ -4,17 +4,16 @@ import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { useSystemStore } from "../../stores/systemStore";
 import { apiPost } from "../../lib/api";
+import { useLanguage } from "../../contexts/LanguageContext";
 
 export function useSetup() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const { checkInitialized } = useSystemStore();
+  const { language, setLanguage } = useLanguage();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [language, setLanguage] = useState<"en" | "zh">(
-    (localStorage.getItem("language") as "en" | "zh") || "en"
-  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(true);
@@ -33,10 +32,8 @@ export function useSetup() {
       });
   }, []);
 
-  const handleLanguageChange = async (lang: "en" | "zh") => {
+  const handleLanguageChange = (lang: "en" | "zh") => {
     setLanguage(lang);
-    await i18n.changeLanguage(lang);
-    localStorage.setItem("language", lang);
   };
 
   const validateForm = () => {
